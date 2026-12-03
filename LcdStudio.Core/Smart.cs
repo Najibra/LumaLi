@@ -35,12 +35,23 @@ public sealed class SmartSettings
 	/// <summary>GPU Guard: watches for programs using the graphics card behind your back (miners, spyware).</summary>
 	public bool GpuGuard { get; set; } = true;
 
-	/// <summary>Programs the user told GPU Guard are theirs (paths, or file names when the path is unknown).</summary>
-	public List<string> GuardTrusted { get; set; } = new List<string>();
+	/// <summary>Programs the user told GPU Guard are theirs: the exact file (its path and contents), never a bare name.</summary>
+	public List<TrustedProgram> GuardTrusted { get; set; } = new List<TrustedProgram>();
 
 	public string LayoutFor(string activity) => activity switch { Activity.Gaming => GamingLayout, Activity.Watching => WatchingLayout, _ => WorkingLayout };
 
 	public string EffectFor(string activity) => activity switch { Activity.Gaming => GamingEffect, Activity.Watching => WatchingEffect, _ => WorkingEffect };
+}
+
+/// <summary>A program file the user trusts: if the file at that path is swapped for another, the trust lapses.</summary>
+public sealed class TrustedProgram
+{
+	public string Path { get; set; } = "";
+
+	/// <summary>SHA-256 of the file when it was trusted (hex).</summary>
+	public string Sha256 { get; set; } = "";
+
+	public DateTime TrustedAt { get; set; }
 }
 
 /// <summary>What the PC is doing, from the window in front: a game, a video full screen, or anything else.</summary>

@@ -230,16 +230,25 @@ public sealed class HomePage : Page
 							{
 								return;
 							}
-							lock (E.Settings)
+							string? why = GpuGuard.WhyNotTrust(f);
+							if (why != null)
 							{
-								if (!E.Settings.Smart.GuardTrusted.Contains(f.Key, StringComparer.OrdinalIgnoreCase))
-								{
-									E.Settings.Smart.GuardTrusted.Add(f.Key);
-								}
+								MessageBox.Show(why, "GPU Guard");
+								return;
 							}
-							E.SaveSoon();
-							E.Sensors.Guard.Refresh();
 							_guard.Visible = false;
+							// the file's fingerprint is worked out off the window's thread (a big program takes a moment)
+							System.Threading.Tasks.Task.Run(() =>
+							{
+								string hash = GpuGuard.Hash(f.Path) ?? "";
+								lock (E.Settings)
+								{
+									E.Settings.Smart.GuardTrusted.RemoveAll((TrustedProgram t) => string.Equals(t.Path, f.Path, StringComparison.OrdinalIgnoreCase));
+									E.Settings.Smart.GuardTrusted.Add(new TrustedProgram { Path = f.Path, Sha256 = hash, TrustedAt = DateTime.Now });
+								}
+								E.SaveSoon();
+								E.Sensors.Guard.Refresh();
+							});
 						}),
 						(Control?)new Btn("Hide", delegate
 						{

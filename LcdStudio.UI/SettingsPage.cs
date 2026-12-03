@@ -445,7 +445,17 @@ public sealed class SettingsPage : Page
 		guard.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GpuGuard = guard.Checked; }); };
 		Btn untrust = new Btn("Forget trusted programs", delegate
 		{
+			int n;
+			lock (E.Settings)
+			{
+				n = E.Settings.Smart.GuardTrusted.Count;
+			}
+			if (n == 0 || MessageBox.Show($"Forget the {n} program{(n == 1 ? "" : "s")} you told GPU Guard are yours? They will be judged again from the next sample.", "GPU Guard", MessageBoxButtons.YesNo) != DialogResult.Yes)
+			{
+				return;
+			}
 			Change(delegate(Settings x) { x.Smart.GuardTrusted.Clear(); });
+			E.Sensors.Guard.Refresh();
 		});
 				_smartState = new Caption("", Theme.SubText, Theme.Small) { AutoSize = false, Size = new Size(Theme.S(1000f), Theme.S(22f)) };
 		_healthState = new Caption("", Theme.SubText, Theme.Small) { AutoSize = false, Size = new Size(Theme.S(1000f), Theme.S(66f)) };

@@ -222,11 +222,11 @@ public sealed class Engine : IDisposable
 		DateTime now = DateTime.UtcNow;
 		if (Sensors.GuardOn != smart.GpuGuard)
 		{
-			Sensors.Guard.Trusted = (string key) =>
+			Sensors.Guard.TrustedList = () =>
 			{
 				lock (Settings)
 				{
-					return Settings.Smart.GuardTrusted.Contains(key, StringComparer.OrdinalIgnoreCase);
+					return Settings.Smart.GuardTrusted.ToList();
 				}
 			};
 			Sensors.GuardOn = smart.GpuGuard;

@@ -137,7 +137,96 @@ public sealed class GpuGuard
 	private bool _monitorWasOpen;
 
 	/// <summary>Programs the user said are theirs (paths or file names): never flagged.</summary>
-	public Func<string, bool> Trusted { get; set; } = (string _) => false;
+	/// <summary>The programs the user trusts (a copy, taken under the settings lock).</summary>
+	public Func<List<TrustedProgram>> TrustedList { get; set; } = () => new List<TrustedProgram>();
+
+	/// <summary>Trusted programs whose file changed since (path → when it was noticed): they are judged again, and say so.</summary>
+	private readonly HashSet<string> _trustLapsed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// Whether the file is one the user trusts, and still the same file. Only the sensor thread hashes (once per file
+	/// version); elsewhere a file not hashed yet counts as trusted, since the user has just said so.
+	/// </summary>
+	private bool Trusted(string path, bool mayHash)
+	{
+		if (path.Length == 0)
+		{
+			return false;
+		}
+		TrustedProgram? t = TrustedList().FirstOrDefault((TrustedProgram x) => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+		if (t == null)
+		{
+			return false;
+		}
+		string? hash = mayHash ? Hash(path) : CachedHash(path);
+		if (hash == null || t.Sha256.Length == 0 || string.Equals(hash, t.Sha256, StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+		lock (_trustLapsed)
+		{
+			if (_trustLapsed.Add(path))
+			{
+				Log.Write("gpu guard: trusted file changed since it was trusted: " + path);
+			}
+		}
+		return false;
+	}
+
+	private static readonly Dictionary<string, (DateTime Written, long Length, string Hash)> Hashes = new Dictionary<string, (DateTime, long, string)>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>The file's SHA-256 (hex), worked out once per file version; null when it can't be read.</summary>
+	public static string? Hash(string path)
+	{
+		try
+		{
+			var fi = new FileInfo(path);
+			if (!fi.Exists)
+			{
+				return null;
+			}
+			lock (Hashes)
+			{
+				if (Hashes.TryGetValue(path, out var c) && c.Written == fi.LastWriteTimeUtc && c.Length == fi.Length)
+				{
+					return c.Hash;
+				}
+			}
+			using FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+			string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f));
+			lock (Hashes)
+			{
+				Hashes[path] = (fi.LastWriteTimeUtc, fi.Length, hash);
+			}
+			return hash;
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	private static string? CachedHash(string path)
+	{
+		lock (Hashes)
+		{
+			return Hashes.TryGetValue(path, out var c) ? c.Hash : null;
+		}
+	}
+
+	/// <summary>Whether "It's mine, trust it" may be offered, and if not, why.</summary>
+	public static string? WhyNotTrust(GuardFinding f)
+	{
+		if (f.Path.Length == 0)
+		{
+			return "Windows won't say which file this is, so it can't be trusted by its file. End it, or look it up in Task Manager.";
+		}
+		if (WindowsNames.Contains(f.Exe) || Miners.Contains(f.Exe) || f.Exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase))
+		{
+			return $"A program named {f.Exe} outside Windows can't be trusted from here: that name is a disguise or a miner's.";
+		}
+		return null;
+	}
 
 	/// <summary>Programs the user hid from the notices for this run.</summary>
 	private readonly HashSet<string> _hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -411,12 +500,22 @@ public sealed class GpuGuard
 		{
 			st.WorkedWhileAway = true;
 		}
-		if (Trusted(st.Path.Length > 0 ? st.Path : st.Exe))
+		if (Trusted(st.Path, mayHash: true))
 		{
 			return;
 		}
 		bool minerName = IsMinerName(st.Exe) || IsMinerName(p.Exe);
 		var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted, _watchingSince);
+		bool lapsed;
+		lock (_trustLapsed)
+		{
+			lapsed = _trustLapsed.Contains(st.Path);
+		}
+		if (lapsed && score > 0)
+		{
+			score += 20;
+			reasons.Insert(0, "the file changed since you trusted it");
+		}
 		string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
 		// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
 		bool sustained = st.Busy >= 3 || st.HidFromMonitor || st.StopsWhenYouReturn >= 3;
@@ -486,7 +585,7 @@ public sealed class GpuGuard
 		// built and published under the lock, so a list made earlier (a sample) never replaces one made later (Hide, Trust)
 		lock (_findings)
 		{
-			List<GuardFinding> list = _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
+			List<GuardFinding> list = _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Path, mayHash: false)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
 			var levels = new Dictionary<string, string>();
 			foreach (GuardFinding f in list.Where((GuardFinding x) => x.Running))
 			{
