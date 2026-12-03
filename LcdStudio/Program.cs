@@ -1411,7 +1411,8 @@ public static class Program
 			// the always-on GPU Guard: one sample of the apps on the card and the checks on it, five times
 			using (var apps = new GpuApps())
 			{
-				var guard = new GpuGuard { Enabled = true };
+				// measures only: the user's trusted programs as in the app, and nothing written to gpu-guard.txt
+				var guard = new GpuGuard { Enabled = true, WriteLog = false, TrustedList = () => engine.Settings.Smart.GuardTrusted.ToList() };
 				var sampleMs = new List<double>();
 				var guardMs = new List<double>();
 				int procs = 0;

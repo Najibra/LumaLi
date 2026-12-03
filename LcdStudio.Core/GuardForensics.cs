@@ -28,8 +28,11 @@ internal static class GuardForensics
 		"powershell", "pwsh", "wscript", "cscript", "mshta", "cmd", "rundll32", "regsvr32"
 	};
 
-	/// <summary>Ports mining pools listen on (stratum), as a remote port.</summary>
-	internal static readonly HashSet<int> PoolPorts = new HashSet<int> { 3333, 4444, 5555, 7777, 14444, 14433, 10128, 10343, 20128, 45700 };
+	/// <summary>
+	/// Ports mining pools listen on (stratum), as a remote port of a live connection. Narrower than the command-line
+	/// check: 5555 (a phone over ADB) and 7777 (many game servers) are left out, because a connection alone says less.
+	/// </summary>
+	internal static readonly HashSet<int> PoolPorts = new HashSet<int> { 3333, 4444, 14444, 14433, 10128, 10343, 20128, 45700 };
 
 	/// <summary>Makers whose own programs are always signed: an unsigned file that names one is lying about itself.</summary>
 	internal static readonly string[] Makers = { "Microsoft", "NVIDIA", "Advanced Micro Devices", "AMD", "Intel", "Google" };
@@ -47,10 +50,13 @@ internal static class GuardForensics
 		{
 			return "";
 		}
+		string c = company.Trim();
 		foreach (string m in Makers)
 		{
-			// "AMD" only as a word, so "Amdocs" or "Camden" don't match
-			if (m == "AMD" ? System.Text.RegularExpressions.Regex.IsMatch(company, @"\bAMD\b") : company.Contains(m, StringComparison.OrdinalIgnoreCase))
+			// the maker's name first and whole, the way they write it ("Intel Corporation", "NVIDIA Corporation"), so
+			// "Intelligent Systems", "Amdocs" or "a Microsoft partner" don't count; "AMD" only in capitals
+			var options = m == "AMD" ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+			if (System.Text.RegularExpressions.Regex.IsMatch(c, "^" + System.Text.RegularExpressions.Regex.Escape(m) + @"\b", options))
 			{
 				return m == "Advanced Micro Devices" ? "AMD" : m;
 			}
@@ -219,12 +225,35 @@ internal static class GuardForensics
 		}
 		foreach (var (remote, port) in connections)
 		{
-			if (PoolPorts.Contains(port) && !remote.StartsWith("127.", StringComparison.Ordinal) && remote != "[::1]")
+			if (PoolPorts.Contains(port) && Public(remote))
 			{
 				return remote + ":" + port;
 			}
 		}
 		return "";
+	}
+
+	/// <summary>An address on the internet, not this PC or the home network (a pool is out there; a LAN box is yours).</summary>
+	internal static bool Public(string remote)
+	{
+		if (!System.Net.IPAddress.TryParse(remote.Trim('[', ']'), out System.Net.IPAddress? ip))
+		{
+			return false;
+		}
+		if (System.Net.IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal)
+		{
+			return false;
+		}
+		if (ip.IsIPv4MappedToIPv6)
+		{
+			ip = ip.MapToIPv4();
+		}
+		byte[] b = ip.GetAddressBytes();
+		if (b.Length == 4)
+		{
+			return !(b[0] == 10 || b[0] == 127 || b[0] == 172 && b[1] >= 16 && b[1] <= 31 || b[0] == 192 && b[1] == 168 || b[0] == 169 && b[1] == 254 || b[0] == 100 && b[1] >= 64 && b[1] <= 127 || b[0] == 0);
+		}
+		return true;
 	}
 
 	// ---- starting with Windows ----
@@ -482,6 +511,13 @@ internal static class GuardForensics
 	/// </summary>
 	internal static string? Pause(GuardFinding f, bool pause)
 	{
+		var key = (f.Pid, f.FirstSeenStart);
+		// LumaLi pauses a process once: a second Pause is nothing, and Resume undoes exactly what LumaLi did
+		if (pause && PausedByUs.ContainsKey(key) || !pause && !PausedByUs.ContainsKey(key))
+		{
+			f.Paused = pause;
+			return null;
+		}
 		if (f.FirstSeenStart == default)
 		{
 			return "Windows doesn't let LumaLi look into this process, so it can't be sure it is still the same one.";
@@ -507,8 +543,72 @@ internal static class GuardForensics
 			{
 				return $"Windows didn't let LumaLi {(pause ? "pause" : "resume")} it (0x{r:X8}). Run LumaLi as administrator.";
 			}
+			if (pause)
+			{
+				PausedByUs[key] = 1;
+			}
+			else
+			{
+				PausedByUs.TryRemove(key, out _);
+				ResumedAt[key] = DateTime.Now;
+			}
 			f.Paused = pause;
 			return null;
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
+	}
+
+	/// <summary>The processes LumaLi paused (by id and start time), so it can always resume them, finding or not.</summary>
+	private static readonly ConcurrentDictionary<(uint Pid, DateTime Started), byte> PausedByUs = new ConcurrentDictionary<(uint, DateTime), byte>();
+
+	/// <summary>When LumaLi resumed each process it had paused.</summary>
+	private static readonly ConcurrentDictionary<(uint Pid, DateTime Started), DateTime> ResumedAt = new ConcurrentDictionary<(uint, DateTime), DateTime>();
+
+	internal static bool IsPaused(uint pid, DateTime started) => PausedByUs.ContainsKey((pid, started));
+
+	/// <summary>
+	/// Whether LumaLi itself made the process quiet: paused now, or resumed in the last 20 seconds (the counters average
+	/// over the samples). Its going quiet or coming back then says nothing about it.
+	/// </summary>
+	internal static bool QuietedByUs(uint pid, DateTime started, DateTime now) =>
+		PausedByUs.ContainsKey((pid, started)) || ResumedAt.TryGetValue((pid, started), out DateTime at) && (now - at).TotalSeconds < 20.0;
+
+	/// <summary>Resumes every process LumaLi paused that still runs (GPU Guard off, LumaLi closing). Returns how many.</summary>
+	internal static int ResumeAll()
+	{
+		int n = 0;
+		foreach (var key in PausedByUs.Keys.ToList())
+		{
+			if (Resume(key.Pid, key.Started))
+			{
+				n++;
+			}
+			PausedByUs.TryRemove(key, out _);
+			ResumedAt[key] = DateTime.Now;
+		}
+		return n;
+	}
+
+	/// <summary>Forgets a paused process that has gone.</summary>
+	internal static void Forget(uint pid, DateTime started)
+	{
+		PausedByUs.TryRemove((pid, started), out _);
+		ResumedAt.TryRemove((pid, started), out _);
+	}
+
+	private static bool Resume(uint pid, DateTime started)
+	{
+		IntPtr h = OpenProcess(0x0800 | 0x1000, false, pid);
+		if (h == IntPtr.Zero)
+		{
+			return false;
+		}
+		try
+		{
+			return GetProcessTimes(h, out long created, out _, out _, out _) && DateTime.FromFileTime(created) == started && NtResumeProcess(h) == 0;
 		}
 		finally
 		{

@@ -276,6 +276,11 @@ public sealed class HomePage : Page
 								return;
 							}
 							_guard.Visible = false;
+							// it's theirs: if LumaLi paused it, let it go on before the card (and its Resume button) goes
+							if (f.Paused)
+							{
+								GpuGuard.Pause(f, false);
+							}
 							// the file's fingerprint is worked out off the window's thread (a big program takes a moment)
 							System.Threading.Tasks.Task.Run(() =>
 							{

@@ -63,6 +63,9 @@ public sealed class GuardFinding
 	/// <summary>What starts it with Windows, in words, when looked up.</summary>
 	public List<string> Startup { get; set; } = new List<string>();
 
+	/// <summary>Flagged for what it is (a miner's name or file, a pool, a disguise), not only for how it behaves: never trusted by a click.</summary>
+	public bool ByIdentity { get; set; }
+
 	/// <summary>The trust key: the program's path, or its file name when the path is unknown.</summary>
 	public string Key => Path.Length > 0 ? Path : Exe;
 
@@ -170,13 +173,27 @@ public sealed class GpuGuard
 	/// </summary>
 	private bool? SignedLater(string path)
 	{
-		if (_signedByPath.TryGetValue(path, out bool? known))
+		// keyed by the file's version (written, size) too: a file swapped for another is checked again
+		string key = path;
+		try
+		{
+			var fi = new FileInfo(path);
+			key = $"{path}|{fi.LastWriteTimeUtc.Ticks}|{fi.Length}";
+		}
+		catch
+		{
+		}
+		if (_signedByPath.TryGetValue(key, out bool? known))
 		{
 			return known;
 		}
-		if (_signedByPath.TryAdd(path, null))
+		if (_signedByPath.Count > 2000)
 		{
-			System.Threading.Tasks.Task.Run(() => _signedByPath[path] = IsSigned(path));
+			_signedByPath.Clear();
+		}
+		if (_signedByPath.TryAdd(key, null))
+		{
+			System.Threading.Tasks.Task.Run(() => _signedByPath[key] = IsSigned(path));
 		}
 		return null;
 	}
@@ -275,9 +292,9 @@ public sealed class GpuGuard
 		{
 			return "Windows won't say which file this is, so it can't be trusted by its file. End it, or look it up in Task Manager.";
 		}
-		if (WindowsNames.Contains(f.Exe) || Miners.Contains(f.Exe) || f.Exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase))
+		if (f.ByIdentity || !f.InWindows && WindowsNames.Contains(f.Exe) || Miners.Contains(f.Exe) || f.Exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase))
 		{
-			return $"A program named {f.Exe} outside Windows can't be trusted from here: that name is a disguise or a miner's.";
+			return $"{f.Name} can't be trusted from here: it is a crypto miner (by its name, its file, or the pool it points at) or wears a Windows name outside Windows. If you mine on purpose, add an exclusion in your miner's own setup and turn GPU Guard off while it runs.";
 		}
 		return null;
 	}
@@ -308,6 +325,10 @@ public sealed class GpuGuard
 
 	public void Hide(GuardFinding f)
 	{
+		if (f.Paused)
+		{
+			Pause(f, false);
+		}
 		lock (_findings)
 		{
 			_hidden.Add(f.Key);
@@ -354,8 +375,15 @@ public sealed class GpuGuard
 	/// The timing of a program's work, sample by sample: whether it stops when you come back to the PC (and starts
 	/// again when you leave), and whether it hides while a monitoring tool is open and comes back when it closes.
 	/// </summary>
-	private void Rhythm(Proc st, float gpu, double away, DateTime now)
+	private void Rhythm(Proc st, uint pid, float gpu, double away, DateTime now)
 	{
+		if (GuardForensics.QuietedByUs(pid, st.Started, now))
+		{
+			// LumaLi paused it (or just let it go): its going quiet or coming back is LumaLi's doing
+			st.AwayWorking = false;
+			st.QuietWhileMonitored = false;
+			return;
+		}
 		if (away >= 60.0 && gpu >= 10f)
 		{
 			st.AwayWorking = true;
@@ -390,7 +418,7 @@ public sealed class GpuGuard
 	/// </summary>
 	private bool MayHide(Proc st, uint pid)
 	{
-		if (pid == _frontBeforeMonitor)
+		if (pid == _frontBeforeMonitor || GuardForensics.QuietedByUs(pid, st.Started, DateTime.Now))
 		{
 			return false;
 		}
@@ -414,6 +442,9 @@ public sealed class GpuGuard
 			LastTickMs = cost.Elapsed.TotalMilliseconds;
 		}
 	}
+
+	/// <summary>Writes findings to the log and gpu-guard.txt (off for --bench, which only measures).</summary>
+	public bool WriteLog { get; set; } = true;
 
 	/// <summary>How long the last sample's checks took (ms), for --bench and to slow down on a slow PC.</summary>
 	public double LastTickMs { get; private set; }
@@ -524,7 +555,7 @@ public sealed class GpuGuard
 			Proc st = known ?? (_procs[key] = Inspect(p.Pid, p.Started, p.Exe, p.Name));
 			judged.Add(key);
 			st.Push(p.Gpu);
-			Rhythm(st, p.Gpu, away, now);
+			Rhythm(st, p.Pid, p.Gpu, away, now);
 			st.LastVram = p.Vram;
 			st.PeakVram = Math.Max(st.PeakVram, p.Vram);
 			Assess(p, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
@@ -537,7 +568,7 @@ public sealed class GpuGuard
 				continue;
 			}
 			st.Push(0f);
-			Rhythm(st, 0f, away, now);
+			Rhythm(st, key.Item1, 0f, away, now);
 			st.Busy = 0;
 			st.AwayUse = 0;
 			if (monitorRecent && st.PeakBeforeMonitor >= 15f && !HasWindow(st, key.Item1, windowedExes, front) && MayHide(st, key.Item1) && Alive(key.Item1, key.Item2))
@@ -559,6 +590,11 @@ public sealed class GpuGuard
 			{
 				// still in the counters, or still alive: Windows may refuse to open it (elevated, protected) yet it runs
 				f.Running = inSample.ContainsKey((f.Pid, f.FirstSeenStart)) || Alive(f.Pid, f.FirstSeenStart);
+				if (!f.Running)
+				{
+					GuardForensics.Forget(f.Pid, f.FirstSeenStart);
+				}
+				f.Paused = f.Running && GuardForensics.IsPaused(f.Pid, f.FirstSeenStart);
 			}
 		}
 		Publish();
@@ -567,9 +603,11 @@ public sealed class GpuGuard
 	/// <summary>Scores one process for this sample and records it when it crosses a level.</summary>
 	private void Assess(GpuProc p, Proc st, (uint, DateTime) key, HashSet<string> windowedExes, uint front, double away, bool monitorRecent, string gameName, DateTime? gameStarted, DateTime now)
 	{
-		if (st.Signed == null && st.Path.Length > 0 && !st.InWindows)
+		bool storeApp = st.Path.StartsWith(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + "\\", StringComparison.OrdinalIgnoreCase);
+		if (st.Path.Length > 0 && !st.InWindows && !storeApp)
 		{
-			st.Signed = SignedLater(st.Path);
+			// asked every sample (a cached answer, keyed by the file's version), so a file replaced under a running name is seen
+			st.Signed = SignedLater(st.Path) ?? st.Signed;
 		}
 		bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
 		st.Busy = busyNow ? st.Busy + 1 : 0;
@@ -709,6 +747,8 @@ public sealed class GpuGuard
 	/// <summary>Forgets everything (GPU Guard turned off): nothing stale stays on a screen.</summary>
 	public void Clear()
 	{
+		// nothing LumaLi paused stays frozen once its Resume button is gone
+		ResumePaused();
 		lock (_findings)
 		{
 			_findings.Clear();
@@ -761,6 +801,22 @@ public sealed class GpuGuard
 		}
 	}
 
+	/// <summary>Resumes every process LumaLi paused (GPU Guard turned off, LumaLi closing).</summary>
+	public static void ResumePaused()
+	{
+		try
+		{
+			int n = GuardForensics.ResumeAll();
+			if (n > 0)
+			{
+				Log.Write($"gpu guard: resumed {n} paused program(s)");
+			}
+		}
+		catch
+		{
+		}
+	}
+
 	/// <summary>Pauses the flagged process (or resumes it), only if it is still the very one. Returns an error, or null.</summary>
 	public static string? Pause(GuardFinding f, bool pause) => GuardForensics.Pause(f, pause);
 
@@ -778,7 +834,9 @@ public sealed class GpuGuard
 				_findings.Add(f);
 				if (_findings.Count > 50)
 				{
-					_findings.RemoveAt(0);
+					// the oldest one LumaLi hasn't paused (a paused one keeps its Resume button)
+					int old = _findings.FindIndex((GuardFinding x) => !x.Paused);
+					_findings.RemoveAt(old >= 0 ? old : 0);
 				}
 			}
 			bool raised = f.Level != "Suspicious" && level == "Suspicious";
@@ -797,13 +855,10 @@ public sealed class GpuGuard
 			f.Parent = st.ParentExe.Length > 0 ? $"{st.ParentExe}.exe ({st.ParentPath})" : "";
 			f.Connections = st.Remotes.ToList();
 			f.Startup = st.Startup?.ToList() ?? new List<string>();
-			if (p.Gpu >= 1f)
-			{
-				// it works again: whatever paused it, it isn't paused now
-				f.Paused = false;
-			}
+			f.Paused = GuardForensics.IsPaused(f.Pid, f.FirstSeenStart);
+			f.ByIdentity = st.MinerFile.Length > 0 || st.ConfigPool.Length > 0 || PoolWord(st.CommandLine) != null || IsMinerName(st.Exe) || Disguised(st.Exe, st);
 			st.Recorded = true;
-			if (_logged.Add(f.Key + "|" + f.Level) || raised)
+			if ((_logged.Add(f.Key + "|" + f.Level) || raised) && WriteLog)
 			{
 				string line = $"gpu guard: {f.Level}: {st.Exe} (pid {p.Pid}) score {score}: {string.Join("; ", reasons)}; {p.Gpu:0}% GPU, {p.Vram:0.00} GB; {st.Path}";
 				Log.Write(line);
@@ -903,15 +958,21 @@ public sealed class GpuGuard
 		{
 			Add(40, $"its file says it is made by {st.Maker}, but it isn't signed ({st.Maker} signs its programs)");
 		}
-		if (!vouchedFile && !hasWindow && st.ParentExe.Length > 0 && GuardForensics.ScriptParents.Contains(st.ParentExe))
+		// who started it and what starts it ask "who made this?", which a valid signature already answers
+		bool unsigned = st.Signed == false && !st.InWindows;
+		string parentOdd = st.ParentPath.Length > 0 ? OddFolder(st.ParentPath) : "";
+		int cut = st.ParentPath.LastIndexOf('\\');
+		string parentDir = cut > 0 ? st.ParentPath[..cut] : "";
+		bool parentAtHome = parentDir.Length > 0 && st.Path.StartsWith(parentDir + "\\", StringComparison.OrdinalIgnoreCase);
+		if (unsigned && !hasWindow && st.ParentExe.Length > 0 && GuardForensics.ScriptParents.Contains(st.ParentExe))
 		{
 			Add(15, $"a script started it ({st.ParentExe})");
 		}
-		else if (!vouchedFile && st.ParentPath.Length > 0 && OddFolder(st.ParentPath).Length > 0)
+		else if (unsigned && parentOdd.Length > 0 && parentOdd != "AppData\\Local" && !parentAtHome)
 		{
-			Add(15, $"a program in {OddFolder(st.ParentPath)} started it ({st.ParentExe})");
+			Add(15, $"a program in {parentOdd} started it ({st.ParentExe})");
 		}
-		if (!vouchedFile && st.Startup != null && st.Startup.Count > 0 && (st.Signed == false || OddFolder(st.Path).Length > 0))
+		if (unsigned && st.Startup != null && st.Startup.Count > 0)
 		{
 			Add(10, $"it starts with Windows through {st.Startup[0]}");
 		}
@@ -1015,8 +1076,16 @@ public sealed class GpuGuard
 		Case("starts with Windows, signed", 0, st => { st.Signed = true; st.Startup = new List<string> { "the Run list" }; });
 		Case("rundll32 doing compute", 80, st => { st.Exe = "rundll32"; st.Path = "C:\\Windows\\System32\\rundll32.exe"; st.InWindows = true; st.Signed = null; }, compute);
 		Case("signed, connected to a pool port: no discount", 40, st => { st.Signed = true; st.PoolConnection = "203.0.113.5:3333"; });
-		results.Add(("guard: makers", GuardForensics.ClaimedMaker("Microsoft Corporation") == "Microsoft" && GuardForensics.ClaimedMaker("Advanced Micro Devices, Inc.") == "AMD" && GuardForensics.ClaimedMaker("AMD Inc.") == "AMD" && GuardForensics.ClaimedMaker("Amdocs") == "" && GuardForensics.ClaimedMaker("") == "", ""));
-		results.Add(("guard: pool connections", GuardForensics.PoolConnection(new List<(string, int)> { ("10.0.0.2", 443), ("203.0.113.5", 14444) }) == "203.0.113.5:14444" && GuardForensics.PoolConnection(new List<(string, int)> { ("127.0.0.1", 3333) }) == "", ""));
+		Case("signed in AppData\\Local, started by itself there", 0, st => { st.Signed = true; st.Path = "C:\\Users\\x\\AppData\\Local\\Programs\\Ollama\\ollama.exe"; st.ParentExe = "ollama"; st.ParentPath = "C:\\Users\\x\\AppData\\Local\\Programs\\Ollama\\ollama app.exe"; });
+		Case("signed, started by cmd, no window: ignored", 0, st => { st.Signed = true; st.ParentExe = "cmd"; });
+		Case("unsigned, started by its own launcher in Temp", 40, st => { st.Path = "C:\\Users\\x\\AppData\\Local\\Temp\\tool\\worker.exe"; st.ParentExe = "tool"; st.ParentPath = "C:\\Users\\x\\AppData\\Local\\Temp\\tool\\tool.exe"; });
+		Case("no path, 3D with no window", 30, st => { st.Path = ""; st.Signed = null; }, threeD);
+		results.Add(("guard: makers", GuardForensics.ClaimedMaker("Microsoft Corporation") == "Microsoft" && GuardForensics.ClaimedMaker("Advanced Micro Devices, Inc.") == "AMD" && GuardForensics.ClaimedMaker("AMD Inc.") == "AMD"
+			&& GuardForensics.ClaimedMaker("Intel Corporation") == "Intel" && GuardForensics.ClaimedMaker("NVIDIA Corporation") == "NVIDIA" && GuardForensics.ClaimedMaker("Google LLC") == "Google"
+			&& GuardForensics.ClaimedMaker("Amdocs") == "" && GuardForensics.ClaimedMaker("Intelligent Systems Co., Ltd.") == "" && GuardForensics.ClaimedMaker("IntelliCAD Technology Consortium") == "" && GuardForensics.ClaimedMaker("Contoso, a Microsoft partner") == "" && GuardForensics.ClaimedMaker("") == "", ""));
+		results.Add(("guard: pool connections", GuardForensics.PoolConnection(new List<(string, int)> { ("10.0.0.2", 443), ("203.0.113.5", 14444) }) == "203.0.113.5:14444"
+			&& GuardForensics.PoolConnection(new List<(string, int)> { ("127.0.0.1", 3333) }) == "" && GuardForensics.PoolConnection(new List<(string, int)> { ("192.168.1.20", 3333) }) == ""
+			&& GuardForensics.PoolConnection(new List<(string, int)> { ("203.0.113.5", 7777) }) == "" && GuardForensics.PoolConnection(new List<(string, int)> { ("[fe80::1]", 3333) }) == "", ""));
 		// what vouches for a program
 		Case("signed, in a normal place, compute with no window", 20, st => st.Signed = true, compute);
 		Case("signed, but stops when you return: timing ignored", 0, st => { st.Signed = true; st.StopsWhenYouReturn = 5; });

@@ -46,30 +46,31 @@ GPU Guard is not an antivirus, and it has no list of bad files. It watches **how
 | It went quiet the moment Task Manager or another monitoring tool (Process Explorer, System Informer, HWiNFO, GPU-Z, …) opened | 60 |
 | "miner" is in its name | 45 |
 | A Windows tool that runs other programs' code (rundll32, regsvr32, mshta, PowerShell, MSBuild, …) does heavy compute work on the card | 40 |
-| It is connected to a server on a port mining pools use (3333, 4444, 14444, …) | 40 |
-| Its file says it is made by Microsoft, NVIDIA, AMD, Intel or Google, but it isn't signed (they sign their programs) | 40 |
+| It is connected to a server on the internet on a port mining pools use (3333, 4444, 14444, …; not the home network) | 40 |
+| Its file names Microsoft, NVIDIA, AMD, Intel or Google as its maker, but it isn't signed (they sign their programs) | 40 |
 | It stops the moment you touch the PC and starts again when you leave, seen 3 times | 50 |
 | Heavy compute work with no window (how miners run) | 40 |
 | GPU use with no window | 20 |
 | It came back right after the monitoring tool closed | 20 |
 | It sat idle, then started working the card within 3 minutes of your game starting | 20 |
 | It isn't signed by a publisher | 20 |
+| Windows won't say which file it runs from, and it uses 10% or more of the GPU | 10 |
 | The file changed since you trusted it | 20 |
 | 1 GB or more of graphics memory with no window | 15 |
 | It works the GPU while you're away from the PC | 15 |
 | It started within 3 minutes of your game | 15 |
-| A script started it (PowerShell, cmd, wscript, mshta, …), and it has no window | 15 |
-| A program in Temp, Downloads or another odd folder started it | 15 |
-| It starts with Windows (Run list, a service, the Startup folder, a scheduled task), and is unsigned or in an odd folder | 10 |
+| It is unsigned, has no window, and a script started it (PowerShell, cmd, wscript, mshta, …) | 15 |
+| It is unsigned, and a program in Temp, Downloads, Roaming or another odd folder (not its own folder) started it | 15 |
+| It is unsigned, and starts with Windows (Run list, a service, the Startup folder, a scheduled task) | 10 |
 | It runs from Temp, Downloads, a Roaming folder, Public, ProgramData or the Recycle Bin (AppData\Local: 10) | 10–20 |
 | Signed and installed in a normal place, or Windows' own | −20 |
 
 Signatures count when they are in the file or in a Windows catalog (how many of Windows' own programs are signed). The timing signs (stops when you return, came back after the monitor, woke with the game) and the "started by" and "starts with Windows" signs only count for programs nothing vouches for, so a signed app that pauses when it loses focus isn't flagged. The −20 never applies to a miner's name, a pool or a connection to one, a renamed miner, a Windows tool doing compute work, or a program that hid from Task Manager. `LumaLi.exe --test` checks every row of this table.
 
 - **60 points or more is Suspicious.** It shows on Home (with **Show the file**, **End it**, **It's mine, trust it** and **Hide**), as a red `SUSPECT` row on Pit Wall, as the call, and as a tray alert with a red dot on LumaLi's icon (one per program; click it to open Home; turn it off in Settings › Smart).
-- **It's mine, trust it** trusts that exact file: LumaLi keeps its path and a fingerprint (SHA-256). If the file is replaced, GPU Guard judges it again and says so. Miners and disguised files can't be trusted this way. Settings › Smart › *Forget trusted programs* clears the list.
+- **It's mine, trust it** trusts that exact file: LumaLi keeps its path and a fingerprint (SHA-256). If the file is replaced, GPU Guard judges it again and says so. Programs flagged for what they are (a miner's name or file, a pool, a Windows name outside Windows) can't be trusted this way. Settings › Smart › *Forget trusted programs* clears the list.
 - **End it** only ends the very process that was flagged: if it already exited and Windows gave its id to another program, nothing is ended. Windows' own core processes (csrss, lsass, svchost, …) in Windows' folder are never ended or paused: that would stop the PC.
-- **Pause it** freezes the program where it is: it keeps its memory but does no work, so the game gets the card back while you look into it. **Resume it** lets it go on. A paused program stays paused if LumaLi closes.
+- **Pause it** freezes the program where it is: it keeps its memory but does no work, so the game gets the card back while you look into it. **Resume it** lets it go on. LumaLi resumes what it paused when you trust or hide the program, turn GPU Guard off, or close LumaLi, so nothing is left frozen; to stop it for good, use **End it**.
 - **Save evidence** writes everything LumaLi knows to a text file in LumaLi's `evidence` folder: the reasons, the file's path, size, dates and SHA-256, its version info, the command line, what started it, the servers it connected to and what starts it with Windows. Hand it to an antivirus vendor, a forum or a technician, or look the SHA-256 up at virustotal.com.
 - **Alert lights:** when a program turns Suspicious, the light strip breathes red and the screen shows a red banner naming it, for 12 seconds, so you see it mid-game. Turn it off in Settings › Smart.
 - **35 points or more is Watch.** It shows as an orange `WATCH` tag on Pit Wall.
