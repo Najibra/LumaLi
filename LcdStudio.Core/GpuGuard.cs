@@ -100,6 +100,9 @@ public sealed class GpuGuard
 
 		public float PeakBeforeMonitor;
 
+		/// <summary>The graphics memory it held last time it was in the sample, and the most it has held.</summary>
+		public float LastVram, PeakVram;
+
 		public void Push(float gpu)
 		{
 			Recent[0] = Recent[1];
@@ -177,6 +180,23 @@ public sealed class GpuGuard
 	/// <summary>Tools people open to look for a busy process; some miners stop the moment one appears.</summary>
 	private static readonly string[] Monitors = { "Taskmgr", "procexp", "procexp64", "ProcessHacker", "SystemInformer", "perfmon", "resmon" };
 
+	private uint _lastFront, _frontBeforeMonitor;
+
+	/// <summary>
+	/// Whether going quiet when a monitoring tool opens can count against it. Opening Task Manager takes the focus, and
+	/// plenty of honest programs pause when they lose it (the game you were in, a wallpaper engine), so the program that
+	/// was in front, and a signed one in a normal place or Windows' own, are given the benefit of the doubt.
+	/// </summary>
+	private bool MayHide(Proc st, uint pid)
+	{
+		if (pid == _frontBeforeMonitor)
+		{
+			return false;
+		}
+		bool vouched = st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 || st.InWindows && !Disguised(st.Exe, st);
+		return !vouched;
+	}
+
 	/// <summary>When a monitoring tool last appeared; for a few samples after it, a process that drops to nothing is noticed.</summary>
 	private DateTime _monitorOpenedAt = DateTime.MinValue;
 
@@ -238,10 +258,15 @@ public sealed class GpuGuard
 		// the moment a monitoring tool opens, remember how busy each process was just before
 		if (monitorJustOpened)
 		{
+			_frontBeforeMonitor = _lastFront;
 			foreach (Proc st in _procs.Values)
 			{
 				st.PeakBeforeMonitor = st.Recent.Max();
 			}
+		}
+		if (!monitorOpen)
+		{
+			_lastFront = front;
 		}
 		var judged = new HashSet<(uint, DateTime)>();
 		foreach (GpuProc p in snap.Procs)
@@ -260,6 +285,8 @@ public sealed class GpuGuard
 			Proc st = known ?? (_procs[key] = Inspect(p.Pid, p.Started, p.Exe, p.Name));
 			judged.Add(key);
 			st.Push(p.Gpu);
+			st.LastVram = p.Vram;
+			st.PeakVram = Math.Max(st.PeakVram, p.Vram);
 			Assess(p, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
 		}
 		// tracked processes that dropped out of the sample: they did nothing on the card this time
@@ -272,11 +299,11 @@ public sealed class GpuGuard
 			st.Push(0f);
 			st.Busy = 0;
 			st.AwayUse = 0;
-			if (monitorRecent && st.PeakBeforeMonitor >= 15f && !HasWindow(st, key.Item1, windowedExes, front) && Alive(key.Item1, key.Item2))
+			if (monitorRecent && st.PeakBeforeMonitor >= 15f && !HasWindow(st, key.Item1, windowedExes, front) && MayHide(st, key.Item1) && Alive(key.Item1, key.Item2))
 			{
 				// it went to nothing the moment a monitoring tool opened: judged on what it did before
 				st.HidFromMonitor = true;
-				var ghost = new GpuProc { Pid = key.Item1, Started = key.Item2, Exe = st.Exe, Name = st.Name, Gpu = 0f, Vram = 0f };
+				var ghost = new GpuProc { Pid = key.Item1, Started = key.Item2, Exe = st.Exe, Name = st.Name, Gpu = 0f, Vram = st.LastVram };
 				Assess(ghost, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
 			}
 		}
@@ -303,14 +330,14 @@ public sealed class GpuGuard
 		st.Busy = busyNow ? st.Busy + 1 : 0;
 		// the window in front is someone at play or at work (a game LumaLi can't see the frame rate of, too)
 		bool hasWindow = HasWindow(st, p.Pid, windowedExes, front);
-		if (monitorRecent && st.PeakBeforeMonitor >= 15f && p.Gpu < 2f && !hasWindow)
+		if (monitorRecent && st.PeakBeforeMonitor >= 15f && p.Gpu < 2f && !hasWindow && MayHide(st, p.Pid))
 		{
 			st.HidFromMonitor = true;
 		}
 		// working the card while nobody is at the PC, sample after sample (a controller doesn't count as input, so a
 		// windowed program or the one in front never counts)
 		st.AwayUse = away >= 180.0 && gameName.Length == 0 && p.Gpu >= 15f && !hasWindow ? st.AwayUse + 1 : 0;
-		if (st.WorkedWhileAway)
+		if (st.AwayUse >= 3)
 		{
 			st.WorkedWhileAway = true;
 		}
@@ -362,21 +389,21 @@ public sealed class GpuGuard
 	/// <summary>The findings and the per-app levels the screens read, rebuilt once per sample instead of on every frame.</summary>
 	private void Publish()
 	{
-		List<GuardFinding> list;
+		// built and published under the lock, so a list made earlier (a sample) never replaces one made later (Hide, Trust)
 		lock (_findings)
 		{
-			list = _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
-		}
-		var levels = new Dictionary<string, string>();
-		foreach (GuardFinding f in list.Where((GuardFinding x) => x.Running))
-		{
-			if (!levels.ContainsKey(f.Name) || f.Suspicious)
+			List<GuardFinding> list = _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
+			var levels = new Dictionary<string, string>();
+			foreach (GuardFinding f in list.Where((GuardFinding x) => x.Running))
 			{
-				levels[f.Name] = f.Level;
+				if (!levels.ContainsKey(f.Name) || f.Suspicious)
+				{
+					levels[f.Name] = f.Level;
+				}
 			}
+			Volatile.Write(ref _current, list);
+			Volatile.Write(ref _levels, levels);
 		}
-		Volatile.Write(ref _current, list);
-		Volatile.Write(ref _levels, levels);
 	}
 
 	private List<GuardFinding> _current = new List<GuardFinding>();
@@ -388,12 +415,12 @@ public sealed class GpuGuard
 		{
 			_findings.Clear();
 			_logged.Clear();
+			Volatile.Write(ref _current, new List<GuardFinding>());
+			Volatile.Write(ref _levels, new Dictionary<string, string>());
 		}
 		_procs.Clear();
 		_monitorWasOpen = false;
 		_monitorOpenedAt = DateTime.MinValue;
-		Volatile.Write(ref _current, new List<GuardFinding>());
-		Volatile.Write(ref _levels, new Dictionary<string, string>());
 	}
 
 	/// <summary>
@@ -452,8 +479,9 @@ public sealed class GpuGuard
 			{
 				f.Reasons = reasons;
 			}
-			f.PeakGpu = Math.Max(f.PeakGpu, p.Gpu);
-			f.PeakVram = Math.Max(f.PeakVram, p.Vram);
+			// a program that went quiet is flagged for what it did before: that is its peak
+			f.PeakGpu = Math.Max(f.PeakGpu, st.HidFromMonitor ? Math.Max(p.Gpu, st.PeakBeforeMonitor) : p.Gpu);
+			f.PeakVram = Math.Max(f.PeakVram, Math.Max(p.Vram, st.PeakVram));
 			f.LastSeen = now;
 			if (_logged.Add(f.Key + "|" + f.Level) || raised)
 			{
@@ -726,7 +754,8 @@ public sealed class GpuGuard
 			{
 				return false;
 			}
-			return started == default || (GetProcessTimes(h, out long created, out _, out _, out _) && DateTime.FromFileTime(created) == started);
+			// with no start time known it can't be told from a new process given its id: the sample decides instead
+			return started != default && (GetProcessTimes(h, out long created, out _, out _, out _) && DateTime.FromFileTime(created) == started);
 		}
 		finally
 		{
