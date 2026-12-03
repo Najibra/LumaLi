@@ -1,4 +1,4 @@
-# Pit Wall: what your GPU is doing while you play
+# Pit Wall and GPU Guard: what your GPU is doing while you play
 
 Pit Wall is a layout for the 8.8" screen. It shows the game you're playing, every app that is using your graphics card, and how much graphics memory is left. It sits on the screen beside your monitor, so you see all of this without an overlay and without alt-tabbing.
 
@@ -30,6 +30,36 @@ Below them is a live **frame-time trace**: one bar per frame for the last ~220 f
 6. Something recording
 7. Whether the GPU or the processor is setting the pace
 
+## GPU Guard: hidden programs on your graphics card
+
+Some programs use your graphics card without asking. Crypto miners are the usual case: they often start when a game does, take GPU time and graphics memory, and stop the moment you open Task Manager. GPU Guard watches for them.
+
+GPU Guard is not an antivirus, and it has no list of bad files. It watches **how each background program behaves on the graphics card** and **where it comes from**. Each sign adds points to a score:
+
+| Sign | Points |
+|---|---|
+| Its name is a known miner's (xmrig, T-Rex, lolMiner, NBMiner, …) | 80 |
+| Its command line points at a mining pool (`stratum+tcp`, `--algo`, `--wallet`, …) | 80 |
+| It is named like a Windows process (svchost, csrss, …) but runs from outside Windows | 60 |
+| It went quiet the moment Task Manager or Process Explorer opened | 60 |
+| Heavy compute work with no window (how miners run) | 40 |
+| GPU use with no window | 20 |
+| 1 GB or more of graphics memory with no window | 15 |
+| It works the GPU while you're away from the PC | 15 |
+| It isn't signed by a publisher | 20 |
+| It runs from Temp, Downloads, a Roaming folder, Public, ProgramData or the Recycle Bin | 10–20 |
+| It started within 3 minutes of your game | 15 |
+| Signed, and installed in a normal place | −20 |
+
+- **60 points or more is Suspicious.** It shows on Home (with **Show the file**, **End it**, **It's mine, trust it** and **Hide**), as a red `SUSPECT` row on Pit Wall, and as the call.
+- **35 points or more is Watch.** It shows as an orange `WATCH` tag on Pit Wall.
+- **Behaviour only counts after three samples in a row**, so a short burst never raises a flag. What a program *is* (a miner's name, a pool address, a disguise) counts at once.
+- **Every finding is written to `gpu-guard.txt`** in LumaLi's folder, with the program's path and command line, so you can look into it later.
+
+Because LumaLi watches from its own screen, a miner that hides from Task Manager has nothing to hide from. Opening Task Manager makes it *more* visible, not less.
+
+GPU Guard is on by default (Settings › Smart). It samples the card every 4 seconds, even when Pit Wall isn't on screen. It checks signatures offline: it never fetches anything. Nothing is ended unless you click **End it**. If a program you ended starts again by itself, something on the PC starts it: scan the PC with Windows Security and check Task Manager › Startup apps.
+
 ## Readings for any layout
 
 The editor's *Insert reading…* list includes these, so any layout can use them:
@@ -44,14 +74,15 @@ The editor's *Insert reading…* list includes these, so any layout can use them
 | `gpu.app.load` | The busiest app's share of the GPU |
 | `gpu.vramfree` | Graphics memory free (GB), when the card reports its total |
 | `{game.name}`, `{gpu.app}`, `{bg.app}` | Text: the game, the busiest app, the hungriest background app |
+| `guard.count`, `{guard.app}`, `{guard.why}` | GPU Guard: how many suspicious programs are running, the most serious one, and why |
 
 ## How it works, and what it costs
 
 - **Apps on the GPU** come from Windows' own GPU counters, the same ones Task Manager's GPU columns read: *GPU Engine* use per process and engine, and *GPU Process Memory* per process. They need no administrator rights and no driver, and they work on any GPU vendor. Only the main card counts (the one holding the most graphics memory), so an integrated GPU driving the desktop doesn't mix in.
-- **Sampling only runs while something on a screen shows these readings.** It takes a sample every 2 seconds, or every 5 seconds on a PC where a sample takes more than 40 ms. Otherwise it costs nothing.
+- **Sampling:** every 2 seconds while something on a screen shows these readings, and every 4 seconds otherwise while GPU Guard is on. On a PC where a sample takes more than 40 ms, it drops to every 5 seconds. With GPU Guard off and nothing showing these readings, it doesn't sample at all.
 - **Frame times** come from the same Windows present events that already give LumaLi its game frame rate. Like the frame rate, they need LumaLi to run as administrator. Without that, the trace shows a hint and the rest of the layout still works. RTSS gives the frame rate only, not frame times.
 
 ## Try it
 
-- `LumaLi.exe --gpu-apps gpu-apps.txt 10`: samples the apps on the graphics card for 10 seconds and writes what Pit Wall would show. It touches no device.
+- `LumaLi.exe --gpu-apps gpu-apps.txt 20`: samples the apps on the graphics card for 20 seconds and writes what Pit Wall would show, followed by GPU Guard's verdicts. It touches no device.
 - `LumaLi.exe --demo-gpu --render-layout "Pit Wall" out`: renders stills with made-up apps and frame times. Use `--demo-gpu idle` for the no-game view.

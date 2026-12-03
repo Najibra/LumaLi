@@ -22,6 +22,12 @@ public sealed class HomePage : Page
 
 	private readonly Card _update;
 
+	private readonly Card _guard;
+
+	private readonly Caption _guardText;
+
+	private GuardFinding? _guardShown;
+
 	private readonly Caption _updateText;
 
 	private readonly Caption _cpuHintText;
@@ -171,6 +177,87 @@ public sealed class HomePage : Page
 		});
 		_cpuHint.Visible = false;
 		Body.SetFlowBreak(_cpuHint, value: true);
+		// GPU Guard: a program using the graphics card behind your back (a miner, spyware), with what to do about it
+		_guard = AddCard("GPU Guard", 1080);
+		_guard.Border = Theme.Warn;
+		_guardText = new Caption("", Theme.Text, Theme.Body) { AutoSize = false, Size = new Size(Theme.S(1040f), Theme.S(70f)) };
+		_guard.Controls.Add(new Stack
+		{
+			Controls =
+			{
+				(Control?)_guardText,
+				(Control?)new Stack(horizontal: true)
+				{
+					Controls =
+					{
+						(Control?)new Btn("Show the file", delegate
+						{
+							GuardFinding? f = _guardShown;
+							if (f == null || f.Path.Length == 0 || !System.IO.File.Exists(f.Path))
+							{
+								return;
+							}
+							try
+							{
+								System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + f.Path + "\"");
+							}
+							catch
+							{
+							}
+						}, primary: true),
+						(Control?)new Btn("End it", delegate
+						{
+							GuardFinding? f = _guardShown;
+							if (f == null || !f.Running)
+							{
+								return;
+							}
+							if (MessageBox.Show($"End {f.Name} (process {f.Pid})?\n\n{f.Path}\n\nIf it starts again by itself, something on the PC starts it: scan the PC with Windows Security (or your antivirus) and look at Task Manager › Startup apps.", "GPU Guard", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+							{
+								return;
+							}
+							try
+							{
+								using var p = System.Diagnostics.Process.GetProcessById((int)f.Pid);
+								p.Kill();
+								f.Running = false;
+							}
+							catch (Exception ex)
+							{
+								MessageBox.Show("Windows didn't let LumaLi end it (" + ex.Message + "). Run LumaLi as administrator, or end it in Task Manager.", "GPU Guard");
+							}
+						}),
+						(Control?)new Btn("It's mine, trust it", delegate
+						{
+							GuardFinding? f = _guardShown;
+							if (f == null)
+							{
+								return;
+							}
+							lock (E.Settings)
+							{
+								if (!E.Settings.Smart.GuardTrusted.Contains(f.Key, StringComparer.OrdinalIgnoreCase))
+								{
+									E.Settings.Smart.GuardTrusted.Add(f.Key);
+								}
+							}
+							E.SaveSoon();
+							_guard.Visible = false;
+						}),
+						(Control?)new Btn("Hide", delegate
+						{
+							if (_guardShown != null)
+							{
+								E.Sensors.Guard.Hide(_guardShown);
+							}
+							_guard.Visible = false;
+						})
+					}
+				}
+			}
+		});
+		_guard.Visible = false;
+		Body.SetFlowBreak(_guard, value: true);
 		// a newer LumaLi on GitHub: a note with a button to its page (nothing is downloaded by the app)
 		_update = AddCard("Update", 1080);
 		_updateText = new Caption("", Theme.Text, Theme.Body) { AutoSize = false, Size = new Size(Theme.S(1040f), Theme.S(26f)) };
@@ -668,7 +755,23 @@ public sealed class HomePage : Page
 		{
 			_update.Visible = showUpdate;
 		}
-		List<string> notes = E.Settings.Smart.HealthWatch ? E.HealthNotes : new List<string>();
+		// the most serious suspicious finding; "watch" ones only show on Pit Wall and in the log
+		GuardFinding? finding = E.Settings.Smart.GpuGuard ? E.Sensors.Guard.Findings.FirstOrDefault((GuardFinding f) => f.Suspicious) : null;
+		_guardShown = finding;
+		if (finding != null)
+		{
+			int more = E.Sensors.Guard.Findings.Count((GuardFinding f) => f.Suspicious) - 1;
+			string text = (finding.Running ? "⚠ Still running. " : "Not running now. ") + finding.Sentence() + (more > 0 ? $" ({more} more in gpu-guard.txt, in LumaLi's folder.)" : "");
+			if (_guardText.Text != text)
+			{
+				_guardText.Text = text;
+			}
+		}
+		if (_guard.Visible != (finding != null))
+		{
+			_guard.Visible = finding != null;
+		}
+				List<string> notes = E.Settings.Smart.HealthWatch ? E.HealthNotes : new List<string>();
 		string healthText = string.Join("\n", notes);
 		if (_healthText.Text != healthText)
 		{

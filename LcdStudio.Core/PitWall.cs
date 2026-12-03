@@ -198,7 +198,9 @@ public sealed partial class ScreenRenderer
 			return;
 		}
 		bool gaming = snap.Game != null;
-		List<GpuApp> rows = snap.Apps.Take(6).ToList();
+		// the game first, then anything GPU Guard flags (so a suspect is never pushed off the list), then the rest
+		GpuGuard guard = _sensors.Guard;
+		List<GpuApp> rows = snap.Apps.OrderBy((GpuApp a) => a.IsGame ? 0 : guard.LevelFor(a.Name) == "Suspicious" ? 1 : guard.LevelFor(a.Name) == "Watch" ? 2 : 3).Take(6).ToList();
 		if (rows.Count == 0)
 		{
 			McText(c, "Nothing is using the graphics card", PwFieldL, PwRowTop + 16f, 20f, PwDim, font: PwCond);
@@ -209,8 +211,17 @@ public sealed partial class ScreenRenderer
 			GpuApp a = rows[i];
 			float y = PwRowTop + i * PwRowH;
 			// a background app taking a real bite while a game runs is called out in orange
-			bool thief = gaming && !a.IsGame && (a.Gpu >= 5f || a.Vram >= 1.5f);
-			SKColor accent = a.IsGame ? PwLime : thief ? PwOrange : PwInk;
+			string? flag = a.IsGame ? null : guard.LevelFor(a.Name);
+			bool suspect = flag == "Suspicious";
+			bool thief = !suspect && (flag == "Watch" || gaming && !a.IsGame && (a.Gpu >= 5f || a.Vram >= 1.5f));
+			SKColor accent = a.IsGame ? PwLime : suspect ? PwRed : thief ? PwOrange : PwInk;
+			if (suspect)
+			{
+				// a red wash that breathes, so it is seen from across the room
+				float beat = 0.5f + 0.5f * (float)Math.Sin(_pwAt * 3.0);
+				p.Color = PwRed.WithAlpha((byte)(18 + 22 * beat));
+				c.DrawRoundRect(new SKRect(PwFieldL - 14f, y - 6f, PwFieldR + 14f, y + PwRowH - 10f), 6f, 6f, p);
+			}
 			if (a.IsGame)
 			{
 				p.Color = PwLime.WithAlpha(22);
@@ -218,10 +229,10 @@ public sealed partial class ScreenRenderer
 			}
 			McText(c, (i + 1).ToString(CultureInfo.InvariantCulture), PwFieldL, y + 8f, 18f, a.IsGame ? PwLime : PwFaint, font: PwCap);
 			SKRect nm = McText(c, PwFit(a.Name, 22), PwFieldL + 34f, y + 4f, 26f, accent, font: PwCond);
-			string tag = thief && a.Tag.Length == 0 ? "BACKGROUND" : a.Tag;
+			string tag = suspect ? "SUSPECT" : flag == "Watch" ? "WATCH" : thief && a.Tag.Length == 0 ? "BACKGROUND" : a.Tag;
 			if (tag.Length > 0)
 			{
-				SKColor tc = tag == "GAME" ? PwLime : tag == "REC" ? PwRed : thief ? PwOrange : PwBlue;
+				SKColor tc = tag == "GAME" ? PwLime : tag is "REC" or "SUSPECT" ? PwRed : thief ? PwOrange : PwBlue;
 				SKRect tb = McText(c, tag, nm.Right + 22f, y + 10f, 12f, tc, track: 1.4f, font: PwCap);
 				using var o = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f, Color = tc.WithAlpha(170) };
 				c.DrawRoundRect(new SKRect(tb.Left - 8f, tb.Top - 6f, tb.Right + 8f, tb.Bottom + 6f), 4f, 4f, o);
@@ -233,8 +244,8 @@ public sealed partial class ScreenRenderer
 			c.DrawRoundRect(new SKRect(bl, y + 38f, br, y + 42f), 2f, 2f, p);
 			p.Color = accent.WithAlpha(a.IsGame || thief ? (byte)255 : (byte)170);
 			c.DrawRoundRect(new SKRect(bl, y + 38f, bl + Math.Max(3f, (br - bl) * share / 100f), y + 42f), 2f, 2f, p);
-			McText(c, share < 0.5f ? "0%" : share.ToString("0", CultureInfo.InvariantCulture) + "%", 1220f, y + 8f, 24f, a.IsGame ? PwLime : share >= 1f ? PwInk : PwFaint, align: 1, font: PwCap);
-			McText(c, PwGb(a.Vram), PwFieldR, y + 8f, 24f, a.Vram >= 0.05f ? (thief && a.Vram >= 1.5f ? PwOrange : PwInk) : PwFaint, align: 1, font: PwCap);
+			McText(c, share < 0.5f ? "0%" : share.ToString("0", CultureInfo.InvariantCulture) + "%", 1220f, y + 8f, 24f, a.IsGame ? PwLime : suspect ? PwRed : share >= 1f ? PwInk : PwFaint, align: 1, font: PwCap);
+			McText(c, PwGb(a.Vram), PwFieldR, y + 8f, 24f, a.Vram >= 0.05f ? (suspect ? PwRed : thief && a.Vram >= 1.5f ? PwOrange : PwInk) : PwFaint, align: 1, font: PwCap);
 		}
 		int more = snap.Apps.Count - rows.Count;
 		if (more > 0)
@@ -295,15 +306,16 @@ public sealed partial class ScreenRenderer
 		// the engineer's call
 		var (call, color) = PwCall(snap, hasTotal, free);
 		p.Color = color.WithAlpha(26);
-		SKRect box = new SKRect(x0, 352f, x1, 440f);
+		SKRect box = new SKRect(x0, 328f, x1, 448f);
 		c.DrawRoundRect(box, 8f, 8f, p);
 		p.Color = color;
-		c.DrawRect(x0, 352f, 4f, 88f, p);
-		McText(c, "THE CALL", x0 + 20f, 364f, 12f, color, track: 2f, font: PwCap);
+		c.DrawRect(x0, 328f, 4f, 120f, p);
+		McText(c, color == PwRed && _sensors.Guard.Findings.Any((GuardFinding f) => f.Suspicious && f.Running) ? "GPU GUARD" : "THE CALL", x0 + 20f, 340f, 12f, color, track: 2f, font: PwCap);
 		string[] lines = PwWrap(call, 40);
-		for (int i = 0; i < lines.Length && i < 2; i++)
+		for (int i = 0; i < lines.Length && i < 3; i++)
 		{
-			McText(c, lines[i], x0 + 20f, 386f + i * 26f, 21f, PwInk, font: PwCond);
+			string line = i == 2 && lines.Length > 3 ? lines[i].TrimEnd('.', ',', ':') + "…" : lines[i];
+			McText(c, line, x0 + 20f, 362f + i * 25f, 20f, PwInk, font: PwCond);
 		}
 	}
 
@@ -311,6 +323,12 @@ public sealed partial class ScreenRenderer
 	private (string Text, SKColor Color) PwCall(GpuAppsSnapshot? snap, bool hasTotal, float free)
 	{
 		bool gaming = _sensors.Get("game.fps").HasValue;
+		// GPU Guard comes before everything: a hidden program on the card is the thing to know
+		GuardFinding? suspect = _sensors.Guard.Findings.FirstOrDefault((GuardFinding f) => f.Suspicious && f.Running);
+		if (suspect != null)
+		{
+			return ($"{suspect.Name} looks like a hidden GPU user: {suspect.Reasons.FirstOrDefault() ?? "it hides its work"}. See LumaLi's Home.", PwRed);
+		}
 		if (hasTotal && free < 0.6f)
 		{
 			return (gaming ? "Memory nearly full: textures may stutter. Lower texture quality." : "Graphics memory is nearly full.", PwRed);

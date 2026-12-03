@@ -441,7 +441,13 @@ public sealed class SettingsPage : Page
 		};
 		Toggle health = new Toggle("Health watch: warn when the PC runs warmer than it used to (dust) or a fan slows down", smart.HealthWatch);
 		health.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.HealthWatch = health.Checked; }); };
-		_smartState = new Caption("", Theme.SubText, Theme.Small) { AutoSize = false, Size = new Size(Theme.S(1000f), Theme.S(22f)) };
+		Toggle guard = new Toggle("GPU Guard: warn when a hidden program uses the graphics card (a crypto miner, spyware)", smart.GpuGuard);
+		guard.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GpuGuard = guard.Checked; }); };
+		Btn untrust = new Btn("Forget trusted programs", delegate
+		{
+			Change(delegate(Settings x) { x.Smart.GuardTrusted.Clear(); });
+		});
+				_smartState = new Caption("", Theme.SubText, Theme.Small) { AutoSize = false, Size = new Size(Theme.S(1000f), Theme.S(22f)) };
 		_healthState = new Caption("", Theme.SubText, Theme.Small) { AutoSize = false, Size = new Size(Theme.S(1000f), Theme.S(66f)) };
 		card.Controls.Add(new Stack
 		{
@@ -456,6 +462,9 @@ public sealed class SettingsPage : Page
 				(Control?)Note("The monitor is sampled every 2 seconds, on this PC only. The fans keep their effect and take the new colours at most every 30 seconds, because each change is sent to them again."),
 				(Control?)health,
 				(Control?)_healthState,
+				(Control?)guard,
+				(Control?)Note("It watches how background programs use the card: heavy compute with no window, a Windows name outside Windows, going quiet when Task Manager opens, a mining pool on the command line, an unsigned file in Temp or Downloads, starting right after your game. Checked every 4 seconds, on this PC only. Findings show on Home and on the Pit Wall layout, and are kept in gpu-guard.txt.", 40),
+				(Control?)untrust,
 				(Control?)Note("Screen layouts can show the busiest app with {top.app} and its share of the processor with {top.cpu:0}%.")
 			}
 		});

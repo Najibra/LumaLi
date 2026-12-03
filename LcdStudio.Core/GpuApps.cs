@@ -36,10 +36,35 @@ public sealed class GpuApp
 	public string Tag => IsGame ? "GAME" : Encode >= 2f ? "REC" : Compute >= 5f && Compute >= ThreeD ? "AI" : Decode >= 2f ? "VIDEO" : "";
 }
 
+/// <summary>One process on the graphics card, before apps are added up by name (for GPU Guard).</summary>
+public sealed class GpuProc
+{
+	public uint Pid { get; init; }
+
+	/// <summary>The program's file name without ".exe" ("xmrig").</summary>
+	public string Exe { get; init; } = "";
+
+	/// <summary>The app name it is shown under (its description, or the file name).</summary>
+	public string Name { get; init; } = "";
+
+	public float Gpu { get; init; }
+
+	public float ThreeD { get; init; }
+
+	public float Compute { get; init; }
+
+	public float Vram { get; init; }
+
+	public bool IsGame { get; init; }
+}
+
 /// <summary>The apps on the graphics card at one moment, busiest first.</summary>
 public sealed class GpuAppsSnapshot
 {
 	public List<GpuApp> Apps { get; init; } = new List<GpuApp>();
+
+	/// <summary>Every process using the card, one by one.</summary>
+	public List<GpuProc> Procs { get; init; } = new List<GpuProc>();
 
 	/// <summary>Graphics memory in use on the card by every app together (GB).</summary>
 	public float VramUsed { get; init; }
@@ -178,6 +203,7 @@ public sealed class GpuApps : IDisposable
 		}
 
 		// add up by app name; the game is kept apart by its process
+		var procs = new List<GpuProc>();
 		var groups = new Dictionary<string, (double D3, double Comp, double Enc, double Dec, double Other, double Vram, double Shared, bool Game)>(StringComparer.OrdinalIgnoreCase);
 		DateTime now = DateTime.UtcNow;
 		foreach (uint pid in engines.Keys.Concat(vram.Keys).Distinct())
@@ -222,6 +248,17 @@ public sealed class GpuApps : IDisposable
 			{
 				continue;
 			}
+			procs.Add(new GpuProc
+			{
+				Pid = pid,
+				Exe = Exe(pid),
+				Name = name,
+				Gpu = (float)Math.Min(100.0, Math.Max(Math.Max(d3, comp), Math.Max(Math.Max(enc, dec), other))),
+				ThreeD = (float)Math.Min(100.0, d3),
+				Compute = (float)Math.Min(100.0, comp),
+				Vram = (float)(v / 1073741824.0),
+				IsGame = game
+			});
 			string key = game ? "\u0001" + name : name;
 			groups.TryGetValue(key, out var g);
 			groups[key] = (g.D3 + d3, g.Comp + comp, g.Enc + enc, g.Dec + dec, Math.Max(g.Other, other), g.Vram + v, g.Shared + s, game);
@@ -230,6 +267,7 @@ public sealed class GpuApps : IDisposable
 		foreach (uint gone in _names.Where((KeyValuePair<uint, (string Name, DateTime Seen)> kv) => (now - kv.Value.Seen).TotalSeconds > 60.0).Select((KeyValuePair<uint, (string Name, DateTime Seen)> kv) => kv.Key).ToList())
 		{
 			_names.Remove(gone);
+			_exes.Remove(gone);
 		}
 		var apps = new List<GpuApp>();
 		foreach (var (key, g) in groups)
@@ -251,7 +289,32 @@ public sealed class GpuApps : IDisposable
 		// the game first while it runs, then by GPU share, then by memory held
 		apps.Sort((GpuApp a, GpuApp b) => a.IsGame != b.IsGame ? (a.IsGame ? -1 : 1) : Math.Abs(a.Gpu - b.Gpu) >= 0.5f ? b.Gpu.CompareTo(a.Gpu) : b.Vram.CompareTo(a.Vram));
 		LastCostMs = sw.Elapsed.TotalMilliseconds;
-		return new GpuAppsSnapshot { Apps = apps, VramUsed = adapterUsed > 0f ? adapterUsed : apps.Sum((GpuApp a) => a.Vram), At = now };
+		return new GpuAppsSnapshot { Apps = apps, Procs = procs, VramUsed = adapterUsed > 0f ? adapterUsed : apps.Sum((GpuApp a) => a.Vram), At = now };
+	}
+
+	private readonly Dictionary<uint, string> _exes = new Dictionary<uint, string>();
+
+	/// <summary>The program's file name, as Windows has it ("xmrig").</summary>
+	private string Exe(uint pid)
+	{
+		if (_exes.TryGetValue(pid, out string? exe))
+		{
+			return exe;
+		}
+		exe = "";
+		try
+		{
+			using Process p = Process.GetProcessById((int)pid);
+			exe = p.ProcessName;
+		}
+		catch
+		{
+		}
+		if (_exes.Count > 2000)
+		{
+			_exes.Clear();
+		}
+		return _exes[pid] = exe;
 	}
 
 	/// <summary>An app's friendly name: the program's description ("Google Chrome", "Cyberpunk 2077"), else its file name.</summary>
@@ -269,7 +332,8 @@ public sealed class GpuApps : IDisposable
 			name = p.ProcessName;
 			if (name is "dwm" or "csrss" or "Idle" or "System")
 			{
-				name = name == "dwm" ? "Windows desktop" : "";
+				// a fake "csrss" outside Windows is still listed, so GPU Guard can see it
+				name = name == "dwm" ? "Windows desktop" : name == "csrss" ? "Windows (csrss)" : "";
 			}
 			else
 			{

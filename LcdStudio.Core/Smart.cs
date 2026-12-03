@@ -32,6 +32,12 @@ public sealed class SmartSettings
 	/// <summary>Keeps a daily record of temperatures and fan speeds and warns about dust or a failing fan.</summary>
 	public bool HealthWatch { get; set; } = true;
 
+	/// <summary>GPU Guard: watches for programs using the graphics card behind your back (miners, spyware).</summary>
+	public bool GpuGuard { get; set; } = true;
+
+	/// <summary>Programs the user told GPU Guard are theirs (paths, or file names when the path is unknown).</summary>
+	public List<string> GuardTrusted { get; set; } = new List<string>();
+
 	public string LayoutFor(string activity) => activity switch { Activity.Gaming => GamingLayout, Activity.Watching => WatchingLayout, _ => WorkingLayout };
 
 	public string EffectFor(string activity) => activity switch { Activity.Gaming => GamingEffect, Activity.Watching => WatchingEffect, _ => WorkingEffect };

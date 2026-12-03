@@ -703,6 +703,7 @@ public static class Program
 			string file = a.FirstOrDefault() ?? "gpu-apps.txt";
 			int seconds = a.Length > 1 && int.TryParse(a[1], out int sec) ? sec : 10;
 			var lines = new List<string>();
+			var guard = new GpuGuard();
 			using (var apps = new GpuApps())
 			{
 				for (int i = 0; i <= seconds / 2; i++)
@@ -715,6 +716,7 @@ public static class Program
 					}
 					if (snap != null)
 					{
+						guard.Tick(snap, "", null);
 						lines.Add($"t={i * 2}s  card memory in use {snap.VramUsed:0.00} GB, sample took {apps.LastCostMs:0.0} ms");
 						foreach (GpuApp app in snap.Apps)
 						{
@@ -723,6 +725,14 @@ public static class Program
 					}
 					Thread.Sleep(2000);
 				}
+			}
+			// what GPU Guard made of it (behaviour counts after three samples in a row, so give it 10 s or more)
+			List<GuardFinding> found = guard.Findings;
+			lines.Add("");
+			lines.Add(found.Count == 0 ? "GPU Guard: nothing suspicious." : $"GPU Guard: {found.Count} finding(s)");
+			foreach (GuardFinding f in found)
+			{
+				lines.Add($"  {f.Level} (score {f.Score}): {f.Sentence()}");
 			}
 			File.WriteAllLines(file, lines);
 			return 0;
@@ -1028,6 +1038,17 @@ public static class Program
 		apps.Add(new GpuApp { Name = "Windows desktop", Gpu = 1f, ThreeD = 1f, Vram = 0.48f });
 		apps.Add(new GpuApp { Name = "Wallpaper Engine", Gpu = 0.4f, ThreeD = 0.4f, Vram = 0.22f });
 		apps.Add(new GpuApp { Name = "Steam", Gpu = 0f, Vram = 0.12f });
+		if (game)
+		{
+			// a hidden miner that started with the game, for the GPU Guard look
+			apps.Insert(1, new GpuApp { Name = "svchost", Gpu = 31f, Compute = 31f, Vram = 1.2f });
+			GpuGuard.Demo = new List<GuardFinding>
+			{
+				new GuardFinding { Pid = 9120, Exe = "svchost", Name = "svchost", Path = "C:\\Users\\Player\\AppData\\Roaming\\svchost.exe", Level = "Suspicious", Score = 175,
+					Reasons = new List<string> { "named like the Windows process svchost, but not in Windows", "heavy compute work (31%) with no window, the way miners run", "it started 42 s after your game" },
+					PeakGpu = 34f, PeakVram = 1.2f, DuringGame = "Starfall Odyssey" }
+			};
+		}
 		return new GpuAppsSnapshot { Apps = apps, VramUsed = apps.Sum((GpuApp a) => a.Vram) };
 	}
 

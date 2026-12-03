@@ -63,6 +63,7 @@ public sealed class Sensors : IDisposable
 		new SensorDef("bg.vram", "Other apps' graphics memory", "GB", 0f, 24f),
 		new SensorDef("gpu.app.load", "Busiest GPU app's share", "%", 0f, 100f),
 		new SensorDef("gpu.vramfree", "GPU memory free", "GB", 0f, 32f),
+		new SensorDef("guard.count", "Suspicious GPU users (GPU Guard)", "", 0f, 5f),
 		new SensorDef("top.cpu", "Busiest app's CPU share", "%", 0f, 100f),
 		new SensorDef("media.progress", "Song progress", "%", 0f, 100f),
 		new SensorDef("weather.temp", "Outdoor temperature", "°C", -10f, 50f),
@@ -285,6 +286,39 @@ public sealed class Sensors : IDisposable
 
 	private GpuAppsSnapshot? _gpuAppsNow;
 
+	/// <summary>GPU Guard: hidden GPU users (miners, spyware). Watches only while <see cref="GuardOn"/> is set.</summary>
+	public GpuGuard Guard { get; } = new GpuGuard();
+
+	/// <summary>Keeps the apps on the GPU sampled all the time (every 4 s), for GPU Guard; the full app sets it.</summary>
+	public bool GuardOn { get; set; }
+
+	private DateTime? _gameStarted;
+
+	private uint _gameStartedPid;
+
+	/// <summary>When the game in front started (its process start), for GPU Guard's "started right after your game".</summary>
+	private DateTime? GameStarted(uint pid)
+	{
+		if (pid == 0)
+		{
+			return null;
+		}
+		if (pid != _gameStartedPid)
+		{
+			_gameStartedPid = pid;
+			_gameStarted = null;
+			try
+			{
+				using var p = System.Diagnostics.Process.GetProcessById((int)pid);
+				_gameStarted = p.StartTime;
+			}
+			catch
+			{
+			}
+		}
+		return _gameStarted;
+	}
+
 	/// <summary>Why the apps on the GPU can't be read ("" when they can).</summary>
 	public string GpuAppsProblem => _gpuApps?.Problem ?? "";
 
@@ -307,8 +341,9 @@ public sealed class Sensors : IDisposable
 		GpuAppsSnapshot? snap = GpuApps.Demo;
 		if (snap == null)
 		{
-			bool wanted = Environment.TickCount64 - Interlocked.Read(ref _gpuAppsWanted) < 15000;
-			double every = (_gpuApps?.LastCostMs ?? 0.0) > 40.0 ? 5.0 : 2.0;
+			bool shown = Environment.TickCount64 - Interlocked.Read(ref _gpuAppsWanted) < 15000;
+			bool wanted = shown || GuardOn;
+			double every = (_gpuApps?.LastCostMs ?? 0.0) > 40.0 ? 5.0 : shown ? 2.0 : 4.0;
 			if (!wanted || (DateTime.UtcNow - _gpuAppsAt).TotalSeconds < every - 0.1)
 			{
 				if (!wanted && _gpuAppsNow != null)
@@ -335,6 +370,31 @@ public sealed class Sensors : IDisposable
 				return;
 			}
 			_gpuAppsNow = snap;
+			if (GuardOn)
+			{
+				try
+				{
+					Guard.Tick(snap, GamePid != 0 ? Text("game.name") ?? "" : "", GameStarted(GamePid));
+				}
+				catch (Exception ex)
+				{
+					Log.Write("gpu guard: " + ex.Message);
+				}
+			}
+		}
+		// {guard.app} and {guard.why}: the most serious finding still running; guard.count, how many are suspicious
+		List<GuardFinding> found = Guard.Findings.Where((GuardFinding f) => f.Running).ToList();
+		Set("guard.count", found.Count((GuardFinding f) => f.Suspicious));
+		GuardFinding? worst = found.FirstOrDefault();
+		if (worst != null)
+		{
+			_text["guard.app"] = worst.Name;
+			_text["guard.why"] = worst.Reasons.FirstOrDefault() ?? "";
+		}
+		else
+		{
+			_text.TryRemove("guard.app", out _);
+			_text.TryRemove("guard.why", out _);
 		}
 		GpuApp? top = snap.Apps.Where((GpuApp a) => a.Name != "Windows desktop").OrderByDescending((GpuApp a) => a.Gpu).FirstOrDefault();
 		if (top != null)

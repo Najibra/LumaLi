@@ -220,6 +220,18 @@ public sealed class Engine : IDisposable
 	{
 		SmartSettings smart = Settings.Smart;
 		DateTime now = DateTime.UtcNow;
+		if (Sensors.GuardOn != smart.GpuGuard)
+		{
+			Sensors.Guard.Trusted = (string key) =>
+			{
+				lock (Settings)
+				{
+					return Settings.Smart.GuardTrusted.Contains(key, StringComparer.OrdinalIgnoreCase);
+				}
+			};
+			Sensors.GuardOn = smart.GpuGuard;
+			Log.Write("gpu guard: " + (smart.GpuGuard ? "on" : "off"));
+		}
 		string seen = Activity.Detect(Sensors);
 		if (seen != _activitySeen)
 		{

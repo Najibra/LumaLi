@@ -1,0 +1,654 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace LcdStudio.Core;
+
+/// <summary>A program GPU Guard thinks is worth a look, with the reasons it found.</summary>
+public sealed class GuardFinding
+{
+	public uint Pid { get; init; }
+
+	public string Exe { get; init; } = "";
+
+	public string Name { get; init; } = "";
+
+	/// <summary>Where the program file is ("" when Windows wouldn't say).</summary>
+	public string Path { get; init; } = "";
+
+	/// <summary>"Suspicious" (worth acting on) or "Watch" (unusual, probably fine).</summary>
+	public string Level { get; set; } = "Watch";
+
+	public int Score { get; set; }
+
+	public List<string> Reasons { get; set; } = new List<string>();
+
+	public float PeakGpu { get; set; }
+
+	public float PeakVram { get; set; }
+
+	public DateTime FirstSeen { get; init; } = DateTime.Now;
+
+	public DateTime LastSeen { get; set; } = DateTime.Now;
+
+	/// <summary>The game that was running when it was first seen ("" when none).</summary>
+	public string DuringGame { get; init; } = "";
+
+	public bool Running { get; set; } = true;
+
+	/// <summary>When its process started, to tell it from a new process given the same id.</summary>
+	public DateTime FirstSeenStart { get; init; }
+
+	public bool Suspicious => Level == "Suspicious";
+
+	/// <summary>The trust key: the program's path, or its file name when the path is unknown.</summary>
+	public string Key => Path.Length > 0 ? Path : Exe;
+
+	/// <summary>One sentence for a notice.</summary>
+	public string Sentence()
+	{
+		string where = Path.Length > 0 ? $" ({Path})" : "";
+		string when = DuringGame.Length > 0 ? $" while you played {DuringGame}" : "";
+		string peak = $"At its peak it used {PeakGpu:0}% of the GPU and {(PeakVram >= 1f ? PeakVram.ToString("0.0") + " GB" : (PeakVram * 1024f).ToString("0") + " MB")} of graphics memory";
+		return $"{Name}{where}: {string.Join("; ", Reasons.Take(3))}. {peak}, first seen at {FirstSeen:HH:mm}{when}.";
+	}
+}
+
+/// <summary>
+/// GPU Guard: watches for programs that use the graphics card behind your back, such as crypto miners that start
+/// when a game does, or spyware with a GPU payload. It doesn't look for known files the way an antivirus does. It
+/// looks at how each background process behaves on the card, and where it comes from:
+/// - what it is: a known miner's name, or a command line that points at a mining pool;
+/// - how it hides: heavy compute work (how miners run) with no window, a Windows process name such as svchost running
+///   from outside Windows, going quiet the moment Task Manager or Process Explorer opens (a common miner trick that
+///   LumaLi can see, because it watches from its own screen), working the card while you're away from the PC;
+/// - where it lives: an unsigned program, or one in Temp, Downloads, a Roaming folder or the Recycle Bin;
+/// - when it started: within three minutes of your game.
+/// Each sign adds to a score; a process must keep using the card for three samples in a row before its behaviour counts,
+/// so a short burst never raises a flag. Nothing is sent anywhere, and nothing is ended without you asking.
+/// </summary>
+public sealed class GpuGuard
+{
+	private sealed class Proc
+	{
+		public string Path = "", CommandLine = "";
+
+		public DateTime Started;
+
+		public bool? Signed;
+
+		public bool InWindows;
+
+		public int Busy;
+
+		public float LastGpu;
+
+		public int AwayUse;
+
+		public bool HidFromMonitor;
+	}
+
+	private readonly Dictionary<(uint Pid, DateTime Started), Proc> _procs = new Dictionary<(uint, DateTime), Proc>();
+
+	private readonly Dictionary<string, bool> _signedByPath = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+	private readonly List<GuardFinding> _findings = new List<GuardFinding>();
+
+	private readonly HashSet<string> _logged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+	private bool _monitorWasOpen;
+
+	/// <summary>Programs the user said are theirs (paths or file names): never flagged.</summary>
+	public Func<string, bool> Trusted { get; set; } = (string _) => false;
+
+	/// <summary>Programs the user hid from the notices for this run.</summary>
+	private readonly HashSet<string> _hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>Made-up findings for previews (--demo-gpu).</summary>
+	public static List<GuardFinding>? Demo { get; set; }
+
+	/// <summary>What GPU Guard has found this run, the most serious first.</summary>
+	public List<GuardFinding> Findings
+	{
+		get
+		{
+			if (Demo != null)
+			{
+				return Demo;
+			}
+			lock (_findings)
+			{
+				return _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
+			}
+		}
+	}
+
+	private Dictionary<string, string> _levels = new Dictionary<string, string>();
+
+	/// <summary>The level for an app as Pit Wall lists it (by its shown name), or null when nothing is flagged.</summary>
+	public string? LevelFor(string appName)
+	{
+		if (Demo != null)
+		{
+			return Demo.FirstOrDefault((GuardFinding x) => x.Name == appName)?.Level;
+		}
+		return _levels.TryGetValue(appName, out string? level) ? level : null;
+	}
+
+	public void Hide(GuardFinding f)
+	{
+		lock (_findings)
+		{
+			_hidden.Add(f.Key);
+		}
+	}
+
+	private static readonly HashSet<string> Miners = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+	{
+		"xmrig", "xmrig-cuda", "xmrig-nvidia", "xmrig-amd", "xmr-stak", "t-rex", "trex", "nbminer", "lolminer", "gminer", "miner", "phoenixminer",
+		"ethminer", "nanominer", "teamredminer", "bzminer", "rigel", "srbminer", "srbminer-multi", "excavator", "nicehashminer", "nhqm",
+		"cpuminer", "ccminer", "ethdcrminer64", "wildrig", "onezerominer", "kawpowminer", "minerd", "claymore", "z-enemy", "cryptodredge"
+	};
+
+	private static readonly string[] PoolWords = { "stratum+tcp", "stratum+ssl", "stratum2+tcp", "--donate-level", "--algo", "--pool", "--wallet", "nicehash", "randomx", "kawpow", "ethash", "etchash", "autolykos", "--coin" };
+
+	/// <summary>Windows' own processes: a program with one of these names outside the Windows folder is pretending.</summary>
+	private static readonly HashSet<string> WindowsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+	{
+		"svchost", "csrss", "lsass", "services", "smss", "winlogon", "wininit", "explorer", "dwm", "conhost", "rundll32", "taskhostw", "runtimebroker",
+		"spoolsv", "sihost", "fontdrvhost", "ctfmon", "dllhost", "wmiprvse", "searchindexer", "audiodg", "taskmgr", "regsvr32", "system"
+	};
+
+	/// <summary>Tools people open to look for a busy process; some miners stop the moment one appears.</summary>
+	private static readonly string[] Monitors = { "Taskmgr", "procexp", "procexp64", "ProcessHacker", "SystemInformer", "perfmon", "resmon" };
+
+	/// <summary>Looks at a fresh sample. gameStarted is when the game in front started (null without a game).</summary>
+	public void Tick(GpuAppsSnapshot snap, string gameName, DateTime? gameStarted)
+	{
+		DateTime now = DateTime.Now;
+		bool monitorOpen = Monitors.Any((string m) => Running(m));
+		bool monitorJustOpened = monitorOpen && !_monitorWasOpen;
+		_monitorWasOpen = monitorOpen;
+		double away = IdleSeconds();
+		HashSet<uint> windowed = WindowPids();
+		// an app counts as having a window when any of its processes has one (a browser's GPU process has none itself)
+		var windowedExes = new HashSet<string>(snap.Procs.Where((GpuProc p) => windowed.Contains(p.Pid)).Select((GpuProc p) => p.Exe), StringComparer.OrdinalIgnoreCase);
+		var seen = new HashSet<(uint, DateTime)>();
+		foreach (GpuProc p in snap.Procs)
+		{
+			if (p.IsGame || p.Pid == (uint)Environment.ProcessId || p.Exe.Length == 0)
+			{
+				continue;
+			}
+			bool minerName = Miners.Contains(p.Exe) || p.Exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase);
+			if (p.Gpu < 3f && p.Vram < 0.3f && !minerName)
+			{
+				continue;
+			}
+			DateTime started = StartTime(p.Pid);
+			var key = (p.Pid, started);
+			seen.Add(key);
+			if (!_procs.TryGetValue(key, out Proc? st))
+			{
+				st = _procs[key] = Inspect(p.Pid, started);
+			}
+			bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
+			st.Busy = busyNow ? st.Busy + 1 : 0;
+			if (monitorJustOpened && st.LastGpu >= 15f && p.Gpu < 2f)
+			{
+				st.HidFromMonitor = true;
+			}
+			if (away >= 180.0 && gameName.Length == 0 && p.Gpu >= 15f)
+			{
+				st.AwayUse++;
+			}
+			st.LastGpu = p.Gpu;
+			if (Trusted(st.Path.Length > 0 ? st.Path : p.Exe))
+			{
+				continue;
+			}
+			bool hasWindow = windowedExes.Contains(p.Exe);
+			var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted);
+			string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
+			// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
+			bool sustained = st.Busy >= 3 || st.HidFromMonitor;
+			bool byIdentity = minerName || st.CommandLine.Length > 0 && PoolWords.Any((string w) => st.CommandLine.Contains(w, StringComparison.OrdinalIgnoreCase)) || Disguised(p.Exe, st);
+			if (level.Length == 0 || !(sustained || byIdentity))
+			{
+				continue;
+			}
+			Record(p, st, level, score, reasons, gameName, now);
+		}
+		// processes that have gone: forget their state; their findings stay, marked as no longer running
+		foreach (var gone in _procs.Keys.Where((k) => !seen.Contains(k) && !Alive(k.Pid, k.Started)).ToList())
+		{
+			_procs.Remove(gone);
+		}
+		lock (_findings)
+		{
+			foreach (GuardFinding f in _findings)
+			{
+				f.Running = Alive(f.Pid, f.FirstSeenStart);
+			}
+		}
+		var levels = new Dictionary<string, string>();
+		foreach (GuardFinding f in Findings.Where((GuardFinding x) => x.Running))
+		{
+			if (!levels.ContainsKey(f.Name) || f.Suspicious)
+			{
+				levels[f.Name] = f.Level;
+			}
+		}
+		_levels = levels;
+	}
+
+	private void Record(GpuProc p, Proc st, string level, int score, List<string> reasons, string gameName, DateTime now)
+	{
+		lock (_findings)
+		{
+			GuardFinding? f = _findings.FirstOrDefault((GuardFinding x) => x.Pid == p.Pid && x.FirstSeenStart == st.Started);
+			if (f == null)
+			{
+				f = new GuardFinding { Pid = p.Pid, Exe = p.Exe, Name = p.Name, Path = st.Path, DuringGame = gameName, FirstSeenStart = st.Started };
+				_findings.Add(f);
+				if (_findings.Count > 50)
+				{
+					_findings.RemoveAt(0);
+				}
+			}
+			bool raised = f.Level != "Suspicious" && level == "Suspicious";
+			f.Level = level == "Suspicious" || f.Level == "Suspicious" ? "Suspicious" : level;
+			f.Score = Math.Max(f.Score, score);
+			if (reasons.Count >= f.Reasons.Count)
+			{
+				f.Reasons = reasons;
+			}
+			f.PeakGpu = Math.Max(f.PeakGpu, p.Gpu);
+			f.PeakVram = Math.Max(f.PeakVram, p.Vram);
+			f.LastSeen = now;
+			if (_logged.Add(f.Key + "|" + f.Level) || raised)
+			{
+				string line = $"gpu guard: {f.Level}: {p.Exe} (pid {p.Pid}) score {score}: {string.Join("; ", reasons)}; {p.Gpu:0}% GPU, {p.Vram:0.00} GB; {st.Path}";
+				Log.Write(line);
+				try
+				{
+					Directory.CreateDirectory(Store.Folder);
+					File.AppendAllText(System.IO.Path.Combine(Store.Folder, "gpu-guard.txt"), $"{now:yyyy-MM-dd HH:mm:ss} {line[11..]}{Environment.NewLine}command line: {st.CommandLine}{Environment.NewLine}");
+				}
+				catch
+				{
+				}
+			}
+		}
+	}
+
+	/// <summary>The score and the reasons, in plain words.</summary>
+	private static (int Score, List<string> Reasons) Judge(GpuProc p, Proc st, bool hasWindow, bool minerName, DateTime? gameStarted)
+	{
+		int score = 0;
+		var why = new List<string>();
+		void Add(int points, string reason)
+		{
+			score += points;
+			why.Add(reason);
+		}
+		if (minerName)
+		{
+			Add(80, $"its name is a crypto miner's ({p.Exe})");
+		}
+		else if (p.Exe.Contains("miner", StringComparison.OrdinalIgnoreCase))
+		{
+			Add(45, "\"miner\" is in its name");
+		}
+		string? pool = PoolWords.FirstOrDefault((string w) => st.CommandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
+		if (pool != null)
+		{
+			Add(80, $"its command line points at a mining pool (\"{pool}\")");
+		}
+		if (Disguised(p.Exe, st))
+		{
+			Add(60, $"named like the Windows process {p.Exe}, but not in Windows");
+		}
+		if (st.HidFromMonitor)
+		{
+			Add(60, "it went quiet the moment Task Manager opened");
+		}
+		if (!hasWindow && p.Compute >= 10f && p.Compute >= p.ThreeD)
+		{
+			Add(40, $"heavy compute work ({p.Compute:0}%) with no window, the way miners run");
+		}
+		else if (!hasWindow && p.Gpu >= 10f)
+		{
+			Add(20, $"it uses {p.Gpu:0}% of the GPU with no window");
+		}
+		if (!hasWindow && p.Vram >= 1f)
+		{
+			Add(15, $"it holds {p.Vram:0.0} GB of graphics memory with no window");
+		}
+		if (st.AwayUse >= 3)
+		{
+			Add(15, "it works the GPU while you're away from the PC");
+		}
+		if (!st.InWindows && st.Signed == false)
+		{
+			Add(20, "it isn't signed by a publisher");
+		}
+		string odd = OddFolder(st.Path);
+		if (odd.Length > 0 && st.Signed != true)
+		{
+			Add(odd == "AppData\\Local" ? 10 : 20, $"it runs from {odd}");
+		}
+		if (st.Path.Length == 0 && p.Gpu >= 10f)
+		{
+			Add(10, "Windows won't say where it runs from");
+		}
+		if (gameStarted.HasValue && st.Started != default)
+		{
+			double after = (st.Started - gameStarted.Value).TotalSeconds;
+			if (after >= -10.0 && after <= 180.0)
+			{
+				Add(15, $"it started {Math.Max(0, after):0} s after your game");
+			}
+		}
+		if (st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 && score > 0 && pool == null && !minerName)
+		{
+			score -= 20; // a signed program in Program Files is most likely what it says
+		}
+		return (score, why);
+	}
+
+	private static bool Disguised(string exe, Proc st) => WindowsNames.Contains(exe) && st.Path.Length > 0 && !st.InWindows;
+
+	private static string OddFolder(string path)
+	{
+		if (path.Length == 0)
+		{
+			return "";
+		}
+		string p = path.ToLowerInvariant();
+		if (p.Contains("\\$recycle.bin\\"))
+		{
+			return "the Recycle Bin";
+		}
+		if (p.Contains("\\appdata\\local\\temp\\") || p.Contains("\\windows\\temp\\"))
+		{
+			return "a Temp folder";
+		}
+		if (p.Contains("\\downloads\\"))
+		{
+			return "Downloads";
+		}
+		if (p.Contains("\\users\\public\\"))
+		{
+			return "the Public folder";
+		}
+		if (p.Contains("\\appdata\\roaming\\"))
+		{
+			return "a Roaming folder";
+		}
+		if (p.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData).ToLowerInvariant() + "\\") && p.Count((char ch) => ch == '\\') <= 3)
+		{
+			return "ProgramData";
+		}
+		if (p.Contains("\\appdata\\local\\"))
+		{
+			return "AppData\\Local";
+		}
+		return "";
+	}
+
+	/// <summary>Its path, command line and signature, read once.</summary>
+	private Proc Inspect(uint pid, DateTime started)
+	{
+		var st = new Proc { Started = started };
+		IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+		if (h != IntPtr.Zero)
+		{
+			try
+			{
+				var sb = new StringBuilder(1024);
+				int size = sb.Capacity;
+				if (QueryFullProcessImageNameW(h, 0, sb, ref size))
+				{
+					st.Path = sb.ToString();
+				}
+				st.CommandLine = CommandLine(h);
+			}
+			finally
+			{
+				CloseHandle(h);
+			}
+		}
+		string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+		st.InWindows = st.Path.Length > 0 && (st.Path.StartsWith(System.IO.Path.Combine(win, "System32") + "\\", StringComparison.OrdinalIgnoreCase)
+			|| st.Path.StartsWith(System.IO.Path.Combine(win, "SysWOW64") + "\\", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(System.IO.Path.GetDirectoryName(st.Path), win, StringComparison.OrdinalIgnoreCase)
+			|| st.Path.StartsWith(System.IO.Path.Combine(win, "SystemApps") + "\\", StringComparison.OrdinalIgnoreCase));
+		if (st.Path.Length > 0 && !st.InWindows)
+		{
+			if (!_signedByPath.TryGetValue(st.Path, out bool signed))
+			{
+				_signedByPath[st.Path] = signed = IsSigned(st.Path);
+			}
+			st.Signed = signed;
+		}
+		return st;
+	}
+
+	/// <summary>The process's command line, through NtQueryInformationProcess (ProcessCommandLineInformation, Windows 8.1+).</summary>
+	private static string CommandLine(IntPtr h)
+	{
+		try
+		{
+			NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out int need);
+			if (need <= 0 || need > 65536)
+			{
+				return "";
+			}
+			IntPtr buf = Marshal.AllocHGlobal(need);
+			try
+			{
+				if (NtQueryInformationProcess(h, 60, buf, need, out _) != 0)
+				{
+					return "";
+				}
+				ushort length = (ushort)Marshal.ReadInt16(buf);
+				IntPtr text = Marshal.ReadIntPtr(buf, IntPtr.Size);
+				return text == IntPtr.Zero ? "" : Marshal.PtrToStringUni(text, length / 2) ?? "";
+			}
+			finally
+			{
+				Marshal.FreeHGlobal(buf);
+			}
+		}
+		catch
+		{
+			return "";
+		}
+	}
+
+	/// <summary>Whether the file carries a valid publisher signature. Checked offline: revocation lists are never fetched.</summary>
+	private static bool IsSigned(string path)
+	{
+		IntPtr file = Marshal.StringToHGlobalUni(path);
+		IntPtr fileInfo = IntPtr.Zero, data = IntPtr.Zero;
+		try
+		{
+			var fi = new WinTrustFileInfo { Size = (uint)Marshal.SizeOf<WinTrustFileInfo>(), FilePath = file };
+			fileInfo = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustFileInfo>());
+			Marshal.StructureToPtr(fi, fileInfo, false);
+			var wd = new WinTrustData
+			{
+				Size = (uint)Marshal.SizeOf<WinTrustData>(),
+				UiChoice = 2, // none
+				RevocationChecks = 0,
+				UnionChoice = 1, // a file
+				File = fileInfo,
+				StateAction = 0,
+				ProvFlags = 0x10 | 0x1000 // no revocation check, cache only: never online
+			};
+			data = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustData>());
+			Marshal.StructureToPtr(wd, data, false);
+			Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+			return WinVerifyTrust(new IntPtr(-1), ref action, data) == 0;
+		}
+		catch
+		{
+			return false;
+		}
+		finally
+		{
+			Marshal.FreeHGlobal(file);
+			if (fileInfo != IntPtr.Zero)
+			{
+				Marshal.FreeHGlobal(fileInfo);
+			}
+			if (data != IntPtr.Zero)
+			{
+				Marshal.FreeHGlobal(data);
+			}
+		}
+	}
+
+	private static DateTime StartTime(uint pid)
+	{
+		IntPtr h = OpenProcess(0x1000, false, pid);
+		if (h == IntPtr.Zero)
+		{
+			return default;
+		}
+		try
+		{
+			return GetProcessTimes(h, out long created, out _, out _, out _) ? DateTime.FromFileTime(created) : default;
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
+	}
+
+	/// <summary>Whether that process (the same one, not a new one given its id) still runs.</summary>
+	private static bool Alive(uint pid, DateTime started)
+	{
+		IntPtr h = OpenProcess(0x1000, false, pid);
+		if (h == IntPtr.Zero)
+		{
+			return false;
+		}
+		try
+		{
+			if (!GetExitCodeProcess(h, out uint code) || code != 259) // STILL_ACTIVE
+			{
+				return false;
+			}
+			return started == default || (GetProcessTimes(h, out long created, out _, out _, out _) && DateTime.FromFileTime(created) == started);
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
+	}
+
+	private static bool Running(string name)
+	{
+		Process[] list = Process.GetProcessesByName(name);
+		foreach (Process p in list)
+		{
+			p.Dispose();
+		}
+		return list.Length > 0;
+	}
+
+	/// <summary>Seconds since the last key press or mouse move.</summary>
+	private static double IdleSeconds()
+	{
+		var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+		return GetLastInputInfo(ref info) ? (Environment.TickCount - (int)info.Time) / 1000.0 : 0.0;
+	}
+
+	/// <summary>The processes that have a visible window with a title.</summary>
+	private static HashSet<uint> WindowPids()
+	{
+		var pids = new HashSet<uint>();
+		EnumWindows((IntPtr w, IntPtr _) =>
+		{
+			if (IsWindowVisible(w) && GetWindowTextLengthW(w) > 0)
+			{
+				GetWindowThreadProcessId(w, out uint pid);
+				pids.Add(pid);
+			}
+			return true;
+		}, IntPtr.Zero);
+		return pids;
+	}
+
+	// ---- Windows ----
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct LastInputInfo
+	{
+		public uint Size, Time;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WinTrustFileInfo
+	{
+		public uint Size;
+		public IntPtr FilePath, File, KnownSubject;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WinTrustData
+	{
+		public uint Size;
+		public IntPtr PolicyCallbackData, SipClientData;
+		public uint UiChoice, RevocationChecks, UnionChoice;
+		public IntPtr File;
+		public uint StateAction;
+		public IntPtr StateData, UrlReference;
+		public uint ProvFlags, UiContext;
+		public IntPtr SignatureSettings;
+	}
+
+	private delegate bool EnumWindowsProc(IntPtr w, IntPtr l);
+
+	[DllImport("user32.dll")]
+	private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr l);
+
+	[DllImport("user32.dll")]
+	private static extern bool IsWindowVisible(IntPtr w);
+
+	[DllImport("user32.dll")]
+	private static extern int GetWindowTextLengthW(IntPtr w);
+
+	[DllImport("user32.dll")]
+	private static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+
+	[DllImport("user32.dll")]
+	private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+	[DllImport("kernel32.dll")]
+	private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool CloseHandle(IntPtr h);
+
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+	private static extern bool QueryFullProcessImageNameW(IntPtr h, uint flags, StringBuilder name, ref int size);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+
+	[DllImport("ntdll.dll")]
+	private static extern int NtQueryInformationProcess(IntPtr h, int infoClass, IntPtr info, int length, out int returned);
+
+	[DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
+	private static extern int WinVerifyTrust(IntPtr window, ref Guid action, IntPtr data);
+}
