@@ -35,6 +35,9 @@ public sealed class SmartSettings
 	/// <summary>GPU Guard: watches for programs using the graphics card behind your back (miners, spyware).</summary>
 	public bool GpuGuard { get; set; } = true;
 
+	/// <summary>GPU Guard tells you in the tray (a Windows balloon) the first time a program turns Suspicious.</summary>
+	public bool GuardTrayAlerts { get; set; } = true;
+
 	/// <summary>Programs the user told GPU Guard are theirs: the exact file (its path and contents), never a bare name.</summary>
 	public List<TrustedProgram> GuardTrusted { get; set; } = new List<TrustedProgram>();
 

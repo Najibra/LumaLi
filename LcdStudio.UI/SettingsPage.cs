@@ -443,6 +443,8 @@ public sealed class SettingsPage : Page
 		health.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.HealthWatch = health.Checked; }); };
 		Toggle guard = new Toggle("GPU Guard: warn when a hidden program uses the graphics card (a crypto miner, spyware)", smart.GpuGuard);
 		guard.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GpuGuard = guard.Checked; }); };
+		Toggle guardTray = new Toggle("Tell me in the tray when GPU Guard finds something, even while LumaLi is closed to the tray", smart.GuardTrayAlerts);
+		guardTray.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GuardTrayAlerts = guardTray.Checked; }); };
 		Btn untrust = new Btn("Forget trusted programs", delegate
 		{
 			int n;
@@ -474,6 +476,7 @@ public sealed class SettingsPage : Page
 				(Control?)_healthState,
 				(Control?)guard,
 				(Control?)Note("It watches how background programs use the card: heavy compute with no window, a Windows name outside Windows, going quiet when Task Manager opens, a mining pool on the command line, an unsigned file in Temp or Downloads, starting right after your game. Checked every 4 seconds, on this PC only. Findings show on Home and on the Pit Wall layout, and are kept in gpu-guard.txt.", 40),
+				(Control?)guardTray,
 				(Control?)untrust,
 				(Control?)Note("Screen layouts can show the busiest app with {top.app} and its share of the processor with {top.cpu:0}%.")
 			}

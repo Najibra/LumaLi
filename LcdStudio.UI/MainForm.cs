@@ -48,6 +48,18 @@ public sealed class MainForm : Form
 
 	private bool _usbHooked;
 
+	// GPU Guard in the tray: a balloon the first time a program turns Suspicious, and a red dot while one runs
+	private readonly System.Windows.Forms.Timer _guardTimer = new System.Windows.Forms.Timer
+	{
+		Interval = 2000
+	};
+
+	private readonly HashSet<string> _guardAlerted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+	private Icon? _plainIcon, _alertIcon;
+
+	private bool _guardBalloon;
+
 	public MainForm(Engine engine)
 	{
 		_engine = engine;
@@ -123,6 +135,24 @@ public sealed class MainForm : Form
 		{
 			RestoreFromTray();
 		};
+		_tray.BalloonTipClicked += delegate
+		{
+			if (_guardBalloon)
+			{
+				RestoreFromTray();
+				Show("Home");
+			}
+		};
+		_tray.BalloonTipClosed += delegate
+		{
+			_guardBalloon = false;
+		};
+		_plainIcon = _tray.Icon;
+		_guardTimer.Tick += delegate
+		{
+			GuardTray();
+		};
+		_guardTimer.Start();
 		_timer.Tick += delegate
 		{
 			TickVisible();
@@ -312,6 +342,66 @@ public sealed class MainForm : Form
 		_tray.ShowBalloonTip(1500, "LumaLi", "Still running. Your screens, lights and fans keep going.", ToolTipIcon.None);
 	}
 
+	/// <summary>
+	/// Keeps the tray in step with GPU Guard: one balloon per program the first time it turns Suspicious (clicking it
+	/// opens Home, where its card is), a red dot on the icon and a count in the tooltip while any is running.
+	/// </summary>
+	private void GuardTray()
+	{
+		SmartSettings smart = _engine.Settings.Smart;
+		List<GuardFinding> running = smart.GpuGuard ? _engine.Sensors.Guard.Findings.Where((GuardFinding f) => f.Suspicious && f.Running).ToList() : new List<GuardFinding>();
+		if (smart.GuardTrayAlerts)
+		{
+			GuardFinding? fresh = running.FirstOrDefault((GuardFinding f) => !_guardAlerted.Contains(f.Key + "|" + f.Pid));
+			if (fresh != null)
+			{
+				_guardAlerted.Add(fresh.Key + "|" + fresh.Pid);
+				string where = fresh.Path.Length > 0 ? " (" + System.IO.Path.GetDirectoryName(fresh.Path) + ")" : "";
+				string text = $"{fresh.Name}{where} looks like a hidden GPU user: {fresh.Reasons.FirstOrDefault() ?? "it hides its work"}. Click to see it.";
+				_guardBalloon = true;
+				_tray.ShowBalloonTip(8000, "GPU Guard", text.Length > 250 ? text[..249] + "…" : text, ToolTipIcon.Warning);
+			}
+		}
+		bool alert = running.Count > 0;
+		Icon? want = alert ? (_alertIcon ??= AlertIcon()) : _plainIcon;
+		if (want != null && _tray.Icon != want)
+		{
+			_tray.Icon = want;
+		}
+		string tip = alert ? $"LumaLi - GPU Guard: {running.Count} suspicious" : "LumaLi";
+		if (_tray.Text != tip)
+		{
+			_tray.Text = tip;
+		}
+	}
+
+	/// <summary>The app icon with a red dot in its corner, made once.</summary>
+	private Icon? AlertIcon()
+	{
+		try
+		{
+			using Bitmap bmp = new Bitmap(32, 32);
+			using (Graphics g = Graphics.FromImage(bmp))
+			{
+				g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+				if (_plainIcon != null)
+				{
+					g.DrawIcon(_plainIcon, new Rectangle(0, 0, 32, 32));
+				}
+				using var ring = new SolidBrush(Color.FromArgb(20, 20, 24));
+				g.FillEllipse(ring, 16, 16, 16, 16);
+				using var dot = new SolidBrush(Color.FromArgb(255, 64, 56));
+				g.FillEllipse(dot, 18, 18, 12, 12);
+			}
+			// the handle is kept for the life of the app (one icon), so it isn't destroyed
+			return Icon.FromHandle(bmp.GetHicon());
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
 	private void RestoreFromTray()
 	{
 		Show();
@@ -333,6 +423,7 @@ public sealed class MainForm : Form
 		{
 			SystemEvents.PowerModeChanged -= OnPowerModeChanged;
 			SystemEvents.SessionSwitch -= OnSessionSwitch;
+			_guardTimer.Dispose();
 			_tray.Dispose();
 			_timer.Dispose();
 		}
