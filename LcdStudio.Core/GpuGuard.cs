@@ -174,6 +174,9 @@ public sealed class GpuGuard
 	/// Whether the file is signed, when known. Checking a signature can take a moment (a big file, a cold disk), so it
 	/// runs on the thread pool; until it answers the file is neither "signed" nor "unsigned" to the scoring.
 	/// </summary>
+	/// <summary>The latest signature verdict per path, whatever version of the file it was.</summary>
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _lastSigned = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
 	private bool? SignedLater(string path)
 	{
 		// keyed by the file's version (written, size) too: a file swapped for another is checked again
@@ -183,8 +186,9 @@ public sealed class GpuGuard
 			var fi = new FileInfo(path);
 			if (!fi.Exists)
 			{
-				// gone or renamed while it runs: what was known about it stands
-				return null;
+				// gone or renamed while it runs: what was known about it stands; a file that deleted itself before it
+				// could be checked can't show a signature, so it counts as unsigned
+				return _lastSigned.TryGetValue(path, out bool last) ? last : false;
 			}
 			key = $"{path}|{fi.LastWriteTimeUtc.Ticks}|{fi.Length}";
 		}
@@ -201,7 +205,12 @@ public sealed class GpuGuard
 		}
 		if (_signedByPath.TryAdd(key, null))
 		{
-			System.Threading.Tasks.Task.Run(() => _signedByPath[key] = IsSigned(path));
+			System.Threading.Tasks.Task.Run(() =>
+			{
+				bool signed = IsSigned(path);
+				_signedByPath[key] = signed;
+				_lastSigned[path] = signed;
+			});
 		}
 		return null;
 	}
@@ -334,7 +343,7 @@ public sealed class GpuGuard
 	public void Hide(GuardFinding f)
 	{
 		// every process of that program LumaLi paused goes on: their cards, and Resume buttons, go with this one
-		ResumeWhere((GuardFinding x) => x.Key == f.Key);
+		ResumeWhere((GuardFinding x) => string.Equals(x.Key, f.Key, StringComparison.OrdinalIgnoreCase));
 		lock (_findings)
 		{
 			_hidden.Add(f.Key);

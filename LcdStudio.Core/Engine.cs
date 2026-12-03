@@ -1607,6 +1607,8 @@ public sealed class Engine : IDisposable
 		LedStrip ledStrip = null;
 		// what the strip shows while matching the screen, eased toward each new frame so it glides rather than steps
 		var shown = new float[StripLeds * 3];
+		// the last frame sent was GPU Guard's red alert: it must be replaced, even when nothing else will draw
+		bool alertShown = false;
 		FpsCounter fpsCounter = new FpsCounter();
 		AutoResetEvent autoResetEvent = NewWake();
 		// a steady 30 frames a second: each frame waits out what is left of its 33 ms, to the millisecond, where a plain
@@ -1650,8 +1652,16 @@ public sealed class Engine : IDisposable
 					}
 					// only while LumaLi drives the strip: before lighting is chosen it is left alone, and would stay red
 					bool drivingStrip = Settings.Lighting.Applied || Settings.Smart.StripFollowsMonitor && MonitorPalette is { Length: >= 2 } || lighting.StripMatchesScreen && _screenGlow != null;
+					if (alertShown && !(lighting.StripOn && drivingStrip && GuardAlerting) && !drivingStrip)
+					{
+						// the alert ended (or the strip stopped following) with nothing else to draw: don't leave it red
+						alertShown = false;
+						ledStrip.Send(new (byte R, byte G, byte B)[StripLeds]);
+						Array.Clear(shown);
+					}
 					if (lighting.StripOn && drivingStrip && GuardAlerting)
 					{
+						alertShown = true;
 						// GPU Guard's alert: the whole strip breathes red, twice a second, at least at 60 % brightness
 						double level = Math.Max(0.6, Math.Clamp(lighting.Strip.Brightness, 0, 100) / 100.0);
 						double pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(Time * Math.PI * 4.0));
@@ -1669,6 +1679,10 @@ public sealed class Engine : IDisposable
 						status.State = "GPU Guard alert";
 						NextFrame();
 						continue;
+					}
+					if (drivingStrip)
+					{
+						alertShown = false;
 					}
 					Color[]? monitor = MonitorPalette;
 					if (lighting.StripOn && Settings.Smart.StripFollowsMonitor && monitor != null && monitor.Length >= 2)
