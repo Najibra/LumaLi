@@ -734,6 +734,18 @@ public static class Program
 			foreach (GuardFinding f in found)
 			{
 				lines.Add($"  {f.Level} (score {f.Score}): {f.Sentence()}");
+				if (f.Parent.Length > 0)
+				{
+					lines.Add("    started by: " + f.Parent);
+				}
+				if (f.Connections.Count > 0)
+				{
+					lines.Add("    connected to: " + string.Join(", ", f.Connections));
+				}
+				if (f.Startup.Count > 0)
+				{
+					lines.Add("    starts with Windows through: " + string.Join("; ", f.Startup));
+				}
 			}
 			File.WriteAllLines(file, lines);
 			return 0;

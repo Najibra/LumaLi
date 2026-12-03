@@ -445,6 +445,8 @@ public sealed class SettingsPage : Page
 		guard.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GpuGuard = guard.Checked; }); };
 		Toggle guardTray = new Toggle("Tell me in the tray when GPU Guard finds something, even while LumaLi is closed to the tray", smart.GuardTrayAlerts);
 		guardTray.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GuardTrayAlerts = guardTray.Checked; }); };
+		Toggle guardLights = new Toggle("Flash the light strip red and show a banner on the screen when GPU Guard finds something, so you see it mid-game", smart.GuardLights);
+		guardLights.CheckedChanged += delegate { Change(delegate(Settings x) { x.Smart.GuardLights = guardLights.Checked; }); };
 		Btn untrust = new Btn("Forget trusted programs", delegate
 		{
 			int n;
@@ -475,8 +477,9 @@ public sealed class SettingsPage : Page
 				(Control?)health,
 				(Control?)_healthState,
 				(Control?)guard,
-				(Control?)Note("It watches how background programs use the card: heavy compute with no window, a Windows name outside Windows, going quiet when Task Manager opens, a mining pool on the command line, an unsigned file in Temp or Downloads, starting right after your game. Checked every 4 seconds, on this PC only. Findings show on Home and on the Pit Wall layout, and are kept in gpu-guard.txt.", 40),
+				(Control?)Note("It watches how background programs use the card: heavy compute with no window, a Windows name outside Windows, going quiet when Task Manager opens, a mining pool on the command line or a connection to one, a file that claims a big maker but isn't signed, an unsigned file in Temp or Downloads, starting right after your game. Checked every 4 seconds, on this PC only. Findings show on Home and on the Pit Wall layout, and are kept in gpu-guard.txt.", 40),
 				(Control?)guardTray,
+				(Control?)guardLights,
 				(Control?)untrust,
 				(Control?)Note("Screen layouts can show the busiest app with {top.app} and its share of the processor with {top.cpu:0}%.")
 			}

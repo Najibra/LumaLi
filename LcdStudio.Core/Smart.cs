@@ -38,6 +38,9 @@ public sealed class SmartSettings
 	/// <summary>GPU Guard tells you in the tray (a Windows balloon) the first time a program turns Suspicious.</summary>
 	public bool GuardTrayAlerts { get; set; } = true;
 
+	/// <summary>GPU Guard also flashes the light strip red and puts a banner on the screen when a program turns Suspicious.</summary>
+	public bool GuardLights { get; set; } = true;
+
 	/// <summary>Programs the user told GPU Guard are theirs: the exact file (its path and contents), never a bare name.</summary>
 	public List<TrustedProgram> GuardTrusted { get; set; } = new List<TrustedProgram>();
 

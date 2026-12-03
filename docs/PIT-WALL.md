@@ -45,6 +45,9 @@ GPU Guard is not an antivirus, and it has no list of bad files. It watches **how
 | It is named like a Windows process (svchost, csrss, …) but runs from outside Windows | 60 |
 | It went quiet the moment Task Manager or another monitoring tool (Process Explorer, System Informer, HWiNFO, GPU-Z, …) opened | 60 |
 | "miner" is in its name | 45 |
+| A Windows tool that runs other programs' code (rundll32, regsvr32, mshta, PowerShell, MSBuild, …) does heavy compute work on the card | 40 |
+| It is connected to a server on a port mining pools use (3333, 4444, 14444, …) | 40 |
+| Its file says it is made by Microsoft, NVIDIA, AMD, Intel or Google, but it isn't signed (they sign their programs) | 40 |
 | It stops the moment you touch the PC and starts again when you leave, seen 3 times | 50 |
 | Heavy compute work with no window (how miners run) | 40 |
 | GPU use with no window | 20 |
@@ -55,17 +58,23 @@ GPU Guard is not an antivirus, and it has no list of bad files. It watches **how
 | 1 GB or more of graphics memory with no window | 15 |
 | It works the GPU while you're away from the PC | 15 |
 | It started within 3 minutes of your game | 15 |
+| A script started it (PowerShell, cmd, wscript, mshta, …), and it has no window | 15 |
+| A program in Temp, Downloads or another odd folder started it | 15 |
+| It starts with Windows (Run list, a service, the Startup folder, a scheduled task), and is unsigned or in an odd folder | 10 |
 | It runs from Temp, Downloads, a Roaming folder, Public, ProgramData or the Recycle Bin (AppData\Local: 10) | 10–20 |
 | Signed and installed in a normal place, or Windows' own | −20 |
 
-The timing signs (stops when you return, came back after the monitor, woke with the game) only count for programs nothing vouches for, so a signed app that pauses when it loses focus isn't flagged. The −20 never applies to a miner's name, a pool, a renamed miner or a program that hid from Task Manager. `LumaLi.exe --test` checks every row of this table.
+Signatures count when they are in the file or in a Windows catalog (how many of Windows' own programs are signed). The timing signs (stops when you return, came back after the monitor, woke with the game) and the "started by" and "starts with Windows" signs only count for programs nothing vouches for, so a signed app that pauses when it loses focus isn't flagged. The −20 never applies to a miner's name, a pool or a connection to one, a renamed miner, a Windows tool doing compute work, or a program that hid from Task Manager. `LumaLi.exe --test` checks every row of this table.
 
 - **60 points or more is Suspicious.** It shows on Home (with **Show the file**, **End it**, **It's mine, trust it** and **Hide**), as a red `SUSPECT` row on Pit Wall, as the call, and as a tray alert with a red dot on LumaLi's icon (one per program; click it to open Home; turn it off in Settings › Smart).
 - **It's mine, trust it** trusts that exact file: LumaLi keeps its path and a fingerprint (SHA-256). If the file is replaced, GPU Guard judges it again and says so. Miners and disguised files can't be trusted this way. Settings › Smart › *Forget trusted programs* clears the list.
-- **End it** only ends the very process that was flagged: if it already exited and Windows gave its id to another program, nothing is ended.
+- **End it** only ends the very process that was flagged: if it already exited and Windows gave its id to another program, nothing is ended. Windows' own core processes (csrss, lsass, svchost, …) in Windows' folder are never ended or paused: that would stop the PC.
+- **Pause it** freezes the program where it is: it keeps its memory but does no work, so the game gets the card back while you look into it. **Resume it** lets it go on. A paused program stays paused if LumaLi closes.
+- **Save evidence** writes everything LumaLi knows to a text file in LumaLi's `evidence` folder: the reasons, the file's path, size, dates and SHA-256, its version info, the command line, what started it, the servers it connected to and what starts it with Windows. Hand it to an antivirus vendor, a forum or a technician, or look the SHA-256 up at virustotal.com.
+- **Alert lights:** when a program turns Suspicious, the light strip breathes red and the screen shows a red banner naming it, for 12 seconds, so you see it mid-game. Turn it off in Settings › Smart.
 - **35 points or more is Watch.** It shows as an orange `WATCH` tag on Pit Wall.
 - **Behaviour only counts after three samples in a row**, so a short burst never raises a flag. What a program *is* (a miner's name, a pool address, a disguise) counts at once.
-- **Every finding is written to `gpu-guard.txt`** in LumaLi's folder, with the program's path and command line, so you can look into it later.
+- **Every finding is written to `gpu-guard.txt`** in LumaLi's folder, with the program's path, command line, what started it and where it connected, so you can look into it later.
 
 Because LumaLi watches from its own screen, a miner that hides from Task Manager has nothing to hide from. Opening Task Manager makes it *more* visible, not less.
 
@@ -91,6 +100,8 @@ The editor's *Insert reading…* list includes these, so any layout can use them
 
 - **Apps on the GPU** come from Windows' own GPU counters, the same ones Task Manager's GPU columns read: *GPU Engine* use per process and engine, and *GPU Process Memory* per process. They need no administrator rights and no driver, and they work on any GPU vendor. Only the main card counts (the one holding the most graphics memory), so an integrated GPU driving the desktop doesn't mix in.
 - **Sampling:** every 2 seconds while something on a screen shows these readings, and every 4 seconds otherwise while GPU Guard is on. On a PC where a sample and GPU Guard's checks take more than 40 ms, it drops to every 5 seconds, and over 120 ms to every 15 seconds (written to the log). `LumaLi.exe --bench` reports what a sample and the checks cost on your PC. With GPU Guard off and nothing showing these readings, it doesn't sample at all.
+- **Connections** come from Windows' own TCP table (what `netstat -o` shows), read once per sample while GPU Guard watches a program; no traffic is captured. A pool reached through port 443 or a proxy isn't seen this way; the other signs still apply.
+- **What starts a program with Windows** is looked up once it is flagged, in the background: the Run and RunOnce lists, Winlogon, services, the Startup folders and the scheduled tasks (those only when LumaLi runs as administrator).
 - **Frame times** come from the same Windows present events that already give LumaLi its game frame rate. Like the frame rate, they need LumaLi to run as administrator. Without that, the trace shows a hint and the rest of the layout still works. RTSS gives the frame rate only, not frame times.
 
 ## Try it

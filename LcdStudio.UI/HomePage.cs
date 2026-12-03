@@ -28,6 +28,8 @@ public sealed class HomePage : Page
 
 	private GuardFinding? _guardShown;
 
+	private Btn _guardPause = null!;
+
 	private readonly Caption _updateText;
 
 	private readonly Caption _cpuHintText;
@@ -222,6 +224,43 @@ public sealed class HomePage : Page
 							{
 								MessageBox.Show(error, "GPU Guard");
 							}
+						}),
+						(_guardPause = new Btn("Pause it", delegate
+						{
+							GuardFinding? f = _guardShown;
+							if (f == null || !f.Running)
+							{
+								return;
+							}
+							// a paused program keeps its memory but does no work: a safe first step while you look into it
+							string? error = GpuGuard.Pause(f, !f.Paused);
+							if (error != null)
+							{
+								MessageBox.Show(error, "GPU Guard");
+							}
+							_guardPause.Text = f.Paused ? "Resume it" : "Pause it";
+							_guardPause.Size = _guardPause.GetPreferredSize(Size.Empty);
+						})),
+						(Control?)new Btn("Save evidence", delegate
+						{
+							GuardFinding? f = _guardShown;
+							if (f == null)
+							{
+								return;
+							}
+							// reads the file and the startup entries, so off the window's thread
+							System.Threading.Tasks.Task.Run(() =>
+							{
+								try
+								{
+									string file = GpuGuard.SaveEvidence(f);
+									System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + file + "\"");
+								}
+								catch (Exception ex)
+								{
+									Log.Write("gpu guard: evidence: " + ex.Message);
+								}
+							});
 						}),
 						(Control?)new Btn("It's mine, trust it", delegate
 						{
@@ -767,7 +806,15 @@ public sealed class HomePage : Page
 		if (finding != null)
 		{
 			int more = E.Sensors.Guard.Findings.Count((GuardFinding f) => f.Suspicious) - 1;
-			string text = (finding.Running ? "⚠ Still running. " : "Not running now. ") + finding.Sentence() + (more > 0 ? $" ({more} more in gpu-guard.txt, in LumaLi's folder.)" : "");
+			string state = !finding.Running ? "Not running now. " : finding.Paused ? "⏸ Paused by LumaLi. " : "⚠ Still running. ";
+			string startup = finding.Startup.Count > 0 ? $" It starts with Windows through {finding.Startup[0]}." : "";
+			string text = state + finding.Sentence() + startup + (more > 0 ? $" ({more} more in gpu-guard.txt, in LumaLi's folder.)" : "");
+			string pauseText = finding.Paused ? "Resume it" : "Pause it";
+			if (_guardPause.Text != pauseText)
+			{
+				_guardPause.Text = pauseText;
+				_guardPause.Size = _guardPause.GetPreferredSize(Size.Empty);
+			}
 			if (_guardText.Text != text)
 			{
 				_guardText.Text = text;

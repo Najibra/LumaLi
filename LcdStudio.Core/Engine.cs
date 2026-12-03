@@ -124,6 +124,18 @@ public sealed class Engine : IDisposable
 
 	public double Time => _clock.Elapsed.TotalSeconds;
 
+	/// <summary>GPU Guard's alert: until when (on the engine's clock) the strip pulses red and the screen shows the banner, and what it says.</summary>
+	private double _guardAlertUntil = -1.0;
+
+	private string _guardAlertText = "";
+
+	/// <summary>The findings already alerted on (program and process), so each flashes once.</summary>
+	private readonly HashSet<string> _guardAlerted = new HashSet<string>();
+
+	private const double GuardAlertSeconds = 12.0;
+
+	private bool GuardAlerting => Time < _guardAlertUntil;
+
 	public ScreenLayout CurrentLayout => Layouts.FirstOrDefault((ScreenLayout l) => l.Name == Settings.Layout) ?? Layouts[0];
 
 	/// <summary>The game profile in effect (its game is running), or null.</summary>
@@ -231,6 +243,20 @@ public sealed class Engine : IDisposable
 			};
 			Sensors.GuardOn = smart.GpuGuard;
 			Log.Write("gpu guard: " + (smart.GpuGuard ? "on" : "off"));
+		}
+		if (smart.GpuGuard)
+		{
+			// a program just turned Suspicious: flash the strip and the screen once, so a gamer sees it without alt-tabbing
+			foreach (GuardFinding f in Sensors.Guard.Findings.Where((GuardFinding x) => x.Suspicious && x.Running))
+			{
+				if (_guardAlerted.Add(f.Key + "|" + f.Pid) && smart.GuardLights)
+				{
+					_guardAlertText = f.Name;
+					_guardAlertUntil = Time + GuardAlertSeconds;
+					Log.Write("gpu guard: alert lights for " + f.Name);
+					Poke();
+				}
+			}
 		}
 		string seen = Activity.Detect(Sensors);
 		if (seen != _activitySeen)
@@ -1127,7 +1153,8 @@ public sealed class Engine : IDisposable
 						fadeFrom = null;
 					}
 					bool flag = ScreenRenderer.IsAnimated(screenLayout);
-					string text2 = (flag || fading || identify ? null : string.Join("|", Sensors.Version, EditVersion, screenLayout.Name, DateTime.Now.ToString(ScreenRenderer.ShowsSeconds(screenLayout) ? "HHmmss" : "HHmm"), flip, Settings.ScreenQuality, brightness));
+					bool alerting = main && !standby && GuardAlerting;
+					string text2 = (flag || fading || identify || alerting ? null : string.Join("|", Sensors.Version, EditVersion, screenLayout.Name, DateTime.Now.ToString(ScreenRenderer.ShowsSeconds(screenLayout) ? "HHmmss" : "HHmm"), flip, Settings.ScreenQuality, brightness));
 					if (text2 != null && text2 == text && array != null && (DateTime.UtcNow - dateTime).TotalSeconds < 2.0)
 					{
 						Wait(ct, 100, wake);
@@ -1150,6 +1177,10 @@ public sealed class Engine : IDisposable
 						if (identify)
 						{
 							ScreenNumber(bitmap, number, _identifyScreensUntil - Time);
+						}
+						if (alerting)
+						{
+							GuardBanner(bitmap, _guardAlertText, Time, _guardAlertUntil - Time);
 						}
 						long r1 = Stopwatch.GetTimestamp();
 						// the light strip, when it matches the screen, takes its colours from this frame as drawn (screen 1's)
@@ -1295,6 +1326,33 @@ public sealed class Engine : IDisposable
 	private int _farewellLeft;
 
 	/// <summary>Draws a big "SCREEN n" over a frame, so the owner can tell the screens apart; fades out at the end.</summary>
+	/// <summary>GPU Guard's banner across the top of the screen: a red bar, pulsing, that names the program; fades out at the end.</summary>
+	private static void GuardBanner(Bitmap bitmap, string name, double time, double left)
+	{
+		using Graphics g = Graphics.FromImage(bitmap);
+		g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+		g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+		double fade = Math.Clamp(left / 0.6, 0.0, 1.0);
+		double pulse = 0.75 + 0.25 * Math.Sin(time * Math.PI * 4.0);
+		float h = Math.Max(48f, Math.Min(bitmap.Width, bitmap.Height) * 0.2f);
+		int alpha = (int)(235 * fade);
+		using (SolidBrush bar = new SolidBrush(Color.FromArgb(alpha, (int)(200 * pulse), 18, 24)))
+		{
+			g.FillRectangle(bar, 0, 0, bitmap.Width, h);
+		}
+		using (Pen edge = new Pen(Color.FromArgb((int)(255 * fade), 255, 90, 70), Math.Max(3f, h * 0.06f)))
+		{
+			g.DrawRectangle(edge, 2, 2, bitmap.Width - 4, bitmap.Height - 4);
+		}
+		using Font big = new Font("Segoe UI", h * 0.36f, FontStyle.Bold, GraphicsUnit.Pixel);
+		using Font small = new Font("Segoe UI", h * 0.22f, FontStyle.Regular, GraphicsUnit.Pixel);
+		using SolidBrush white = new SolidBrush(Color.FromArgb((int)(255 * fade), 255, 255, 255));
+		using StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+		bool tall = bitmap.Height > bitmap.Width;
+		g.DrawString("GPU GUARD: SUSPICIOUS PROGRAM", small, white, new RectangleF(0, h * 0.06f, bitmap.Width, h * 0.34f), center);
+		g.DrawString(tall ? name : name + " is using your graphics card. See LumaLi's Home page.", big, white, new RectangleF(h * 0.2f, h * 0.38f, bitmap.Width - h * 0.4f, h * 0.56f), center);
+	}
+
 	private static void ScreenNumber(Bitmap bitmap, int number, double left)
 	{
 		using Graphics g = Graphics.FromImage(bitmap);
@@ -1589,6 +1647,26 @@ public sealed class Engine : IDisposable
 						text = ((!lighting.StripOn) ? "Off" : (flag ? fanEffect : lighting.StripEffect));
 						// following the fans, the strip warms with them, step for step
 						effectSettings = (flag ? Lighting.Warmed(FanSettingsNow(lighting, fanEffect), lighting, lighting.React ? _reactStep : 0) : lighting.Strip);
+					}
+					if (lighting.StripOn && GuardAlerting)
+					{
+						// GPU Guard's alert: the whole strip breathes red, twice a second, at least at 60 % brightness
+						double level = Math.Max(0.6, Math.Clamp(lighting.Strip.Brightness, 0, 100) / 100.0);
+						double pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(Time * Math.PI * 4.0));
+						var alert = new (byte R, byte G, byte B)[StripLeds];
+						for (int i = 0; i < StripLeds; i++)
+						{
+							alert[i] = ((byte)(255 * level * pulse), (byte)(16 * level * pulse), (byte)(8 * level * pulse));
+							shown[i * 3] = alert[i].R;
+							shown[i * 3 + 1] = alert[i].G;
+							shown[i * 3 + 2] = alert[i].B;
+						}
+						ledStrip.Send(alert);
+						status.Running = true;
+						status.Fps = fpsCounter.Tick();
+						status.State = "GPU Guard alert";
+						NextFrame();
+						continue;
 					}
 					Color[]? monitor = MonitorPalette;
 					if (lighting.StripOn && Settings.Smart.StripFollowsMonitor && monitor != null && monitor.Length >= 2)
