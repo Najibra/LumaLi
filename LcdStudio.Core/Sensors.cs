@@ -54,6 +54,15 @@ public sealed class Sensors : IDisposable
 		new SensorDef("fans.rpm", "Case fan speed", "RPM", 0f, 3000f),
 		new SensorDef("fans.duty", "Case fan duty", "%", 0f, 100f),
 		new SensorDef("game.fps", "Game frame rate", "FPS", 0f, 240f),
+		new SensorDef("game.low", "Game 1% low frame rate", "FPS", 0f, 240f),
+		new SensorDef("game.frametime", "Game frame time", "ms", 0f, 50f),
+		new SensorDef("game.stutter", "Game stutters (last 10 s)", "", 0f, 20f),
+		new SensorDef("game.gpu", "Game's share of the GPU", "%", 0f, 100f),
+		new SensorDef("game.vram", "Game's graphics memory", "GB", 0f, 24f),
+		new SensorDef("bg.gpu", "Other apps' share of the GPU", "%", 0f, 100f),
+		new SensorDef("bg.vram", "Other apps' graphics memory", "GB", 0f, 24f),
+		new SensorDef("gpu.app.load", "Busiest GPU app's share", "%", 0f, 100f),
+		new SensorDef("gpu.vramfree", "GPU memory free", "GB", 0f, 32f),
 		new SensorDef("top.cpu", "Busiest app's CPU share", "%", 0f, 100f),
 		new SensorDef("media.progress", "Song progress", "%", 0f, 100f),
 		new SensorDef("weather.temp", "Outdoor temperature", "°C", -10f, 50f),
@@ -183,11 +192,175 @@ public sealed class Sensors : IDisposable
 		if (fps.HasValue && fps.Value > 0f && fps.Value < 2000f)
 		{
 			Set("game.fps", fps.Value);
+			uint pid = _fps?.GamePid ?? 0;
+			if (pid != 0)
+			{
+				GamePid = pid;
+				_text["game.name"] = GameName(pid);
+			}
+			var stats = pid == 0 ? null : _fps!.Stats(pid);
+			if (stats.HasValue)
+			{
+				Set("game.frametime", stats.Value.FrameMs);
+				Set("game.low", Math.Min(stats.Value.Low1, fps.Value));
+				Set("game.stutter", stats.Value.Stutters);
+			}
 		}
 		else if (Age("game.fps") > 3.0)
 		{
 			// a short gap keeps the last reading; it goes only once the game has stopped drawing for a few seconds
 			Remove("game.fps");
+			Remove("game.frametime");
+			Remove("game.low");
+			Remove("game.stutter");
+			_text.TryRemove("game.name", out _);
+			GamePid = 0;
+		}
+	}
+
+	/// <summary>The process the game frame rate follows (0 when no game draws in front).</summary>
+	public uint GamePid { get; private set; }
+
+	private uint _gameNamePid;
+
+	private string _gameName = "";
+
+	private string GameName(uint pid)
+	{
+		if (pid != _gameNamePid)
+		{
+			_gameNamePid = pid;
+			_gameName = "Game";
+			try
+			{
+				using var p = System.Diagnostics.Process.GetProcessById((int)pid);
+				_gameName = GpuApps.Pretty(p.ProcessName);
+				string? desc = p.MainModule?.FileVersionInfo.FileDescription?.Trim();
+				if (!string.IsNullOrEmpty(desc) && desc.Length <= 32 && !desc.Contains(".exe", StringComparison.OrdinalIgnoreCase))
+				{
+					_gameName = GpuApps.Pretty(desc);
+				}
+			}
+			catch
+			{
+			}
+		}
+		return _gameName;
+	}
+
+	/// <summary>
+	/// The last frame times of the game in front (ms, oldest first), for a live frame-time graph; empty when there is no
+	/// game or no trace (the trace needs administrator rights).
+	/// </summary>
+	public float[] GameFrameTimes(int max)
+	{
+		if (DemoFrameTimes != null)
+		{
+			return DemoFrameTimes.Length > max ? DemoFrameTimes[^max..] : DemoFrameTimes;
+		}
+		uint pid = GamePid;
+		return pid == 0 ? Array.Empty<float>() : _fps?.FrameTimes(pid, max) ?? Array.Empty<float>();
+	}
+
+	/// <summary>Made-up frame times for previews (--demo-gpu).</summary>
+	public static float[]? DemoFrameTimes { get; set; }
+
+	// ---- which apps use the GPU ----
+
+	private GpuApps? _gpuApps;
+
+	private DateTime _gpuAppsAt;
+
+	private long _gpuAppsWanted;
+
+	/// <summary>The apps on the graphics card, busiest first (null until the first sample, or when nothing asks for it).</summary>
+	public GpuAppsSnapshot? GpuAppsNow
+	{
+		get
+		{
+			Interlocked.Exchange(ref _gpuAppsWanted, Environment.TickCount64);
+			return GpuApps.Demo ?? _gpuAppsNow;
+		}
+	}
+
+	private GpuAppsSnapshot? _gpuAppsNow;
+
+	/// <summary>Why the apps on the GPU can't be read ("" when they can).</summary>
+	public string GpuAppsProblem => _gpuApps?.Problem ?? "";
+
+	/// <summary>Reading one of the per-app GPU readings (or the snapshot) keeps the sampling on for the next 15 s.</summary>
+	private void Want(string key)
+	{
+		if (key.Length > 4 && (key.StartsWith("gpu.app", StringComparison.Ordinal) || key.StartsWith("bg.", StringComparison.Ordinal) || key == "game.gpu" || key == "game.vram"))
+		{
+			Interlocked.Exchange(ref _gpuAppsWanted, Environment.TickCount64);
+		}
+	}
+
+	/// <summary>
+	/// Per-app GPU readings, every 2 s while something shows them (5 s when the counters are slow on this PC):
+	/// {gpu.app} and gpu.app.load, the busiest app; game.gpu and game.vram, the game's share and graphics memory;
+	/// bg.gpu and bg.vram, everything else together, with {bg.app} and {bg.app.load} (text), the hungriest of the rest.
+	/// </summary>
+	private void GpuAppReadings()
+	{
+		GpuAppsSnapshot? snap = GpuApps.Demo;
+		if (snap == null)
+		{
+			bool wanted = Environment.TickCount64 - Interlocked.Read(ref _gpuAppsWanted) < 15000;
+			double every = (_gpuApps?.LastCostMs ?? 0.0) > 40.0 ? 5.0 : 2.0;
+			if (!wanted || (DateTime.UtcNow - _gpuAppsAt).TotalSeconds < every - 0.1)
+			{
+				if (!wanted && _gpuAppsNow != null)
+				{
+					_gpuAppsNow = null;
+					foreach (string k in new[] { "gpu.app.load", "game.gpu", "game.vram", "bg.gpu", "bg.vram" })
+					{
+						Remove(k);
+					}
+				}
+				return;
+			}
+			_gpuAppsAt = DateTime.UtcNow;
+			try
+			{
+				snap = (_gpuApps ??= new GpuApps()).Sample(GamePid);
+			}
+			catch (Exception ex)
+			{
+				Log.Write("gpu apps: " + ex.Message);
+			}
+			if (snap == null)
+			{
+				return;
+			}
+			_gpuAppsNow = snap;
+		}
+		GpuApp? top = snap.Apps.Where((GpuApp a) => a.Name != "Windows desktop").OrderByDescending((GpuApp a) => a.Gpu).FirstOrDefault();
+		if (top != null)
+		{
+			_text["gpu.app"] = top.Name;
+			Set("gpu.app.load", top.Gpu);
+		}
+		GpuApp? game = snap.Game;
+		if (game != null)
+		{
+			Set("game.gpu", game.Gpu);
+			Set("game.vram", game.Vram);
+		}
+		else
+		{
+			Remove("game.gpu");
+			Remove("game.vram");
+		}
+		List<GpuApp> rest = snap.Background.ToList();
+		Set("bg.gpu", Math.Min(100f, rest.Sum((GpuApp a) => a.Gpu)));
+		Set("bg.vram", rest.Sum((GpuApp a) => a.Vram));
+		GpuApp? hungry = rest.Where((GpuApp a) => a.Name != "Windows desktop").OrderByDescending((GpuApp a) => a.Gpu + a.Vram * 2f).FirstOrDefault();
+		if (hungry != null)
+		{
+			_text["bg.app"] = hungry.Name;
+			_text["bg.app.load"] = hungry.Gpu.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
 		}
 	}
 
@@ -202,6 +375,7 @@ public sealed class Sensors : IDisposable
 
 	public float? Get(string key)
 	{
+		Want(key);
 		if (!_values.TryGetValue(key, out var value))
 		{
 			return null;
@@ -211,6 +385,7 @@ public sealed class Sensors : IDisposable
 
 	public string? Text(string key)
 	{
+		Want(key);
 		if (!_text.TryGetValue(key, out string value))
 		{
 			return null;
@@ -327,6 +502,7 @@ public sealed class Sensors : IDisposable
 		}
 		Network();
 		GameFrameRate();
+		GpuAppReadings();
 		Media();
 		WeatherReadings();
 		_text["uptime"] = Uptime();
@@ -477,6 +653,12 @@ public sealed class Sensors : IDisposable
 		Put("gpu.memclock", Find(hw, SensorType.Clock, "GPU Memory"));
 		Put("gpu.vram", Find(hw, SensorType.SmallData, "GPU Memory Used") ?? Find(hw, SensorType.SmallData, "Memory Used"), (float v) => v / 1024f);
 		Put("gpu.fan", Find(hw, SensorType.Control, "GPU Fan"));
+		Put("gpu.vramtotal", Find(hw, SensorType.SmallData, "GPU Memory Total") ?? Find(hw, SensorType.SmallData, "Memory Total"), (float v) => v / 1024f);
+		float? total = Get("gpu.vramtotal"), used = Get("gpu.vram");
+		if (total.HasValue && used.HasValue && total.Value > 0.5f)
+		{
+			Set("gpu.vramfree", Math.Max(0f, total.Value - used.Value));
+		}
 	}
 
 	private void Memory(IHardware hw)
@@ -548,6 +730,7 @@ public sealed class Sensors : IDisposable
 	public void Dispose()
 	{
 		_fps?.Dispose();
+		_gpuApps?.Dispose();
 		try
 		{
 			_pc?.Close();

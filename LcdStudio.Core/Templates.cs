@@ -113,6 +113,7 @@ public static partial class Templates
 		return new List<ScreenLayout>
 		{
 			CommandCenter(),
+			PitWall(),
 			NowPlayingLayout(),
 			Telemetry(),
 			Machined(),
@@ -411,6 +412,22 @@ public static partial class Templates
 			Color2 = "#0a0a0e"
 		};
 		l.Widgets.Add(new Widget { Kind = WidgetKind.Panel, Effect = "nowplaying", X = 0, Y = 0, W = 1920, H = 480, Text = "", Float = true });
+		return l;
+	}
+
+	/// <summary>Pit Wall: the game's frame rate and frame times, every app on the graphics card, memory and the call.</summary>
+	private static ScreenLayout PitWall()
+	{
+		ScreenLayout l = new ScreenLayout
+		{
+			Name = "Pit Wall",
+			Description = "A race engineer's screen for your game: frame rate, 1% lows, stutters and a live frame-time trace; every app using the graphics card with its share and memory, background apps that eat into the game called out; graphics memory left and one line saying what matters now",
+			BuiltIn = true,
+			Background = "solid",
+			Color1 = "#0a0c0f",
+			Color2 = "#0a0c0f"
+		};
+		l.Widgets.Add(new Widget { Kind = WidgetKind.Panel, Effect = "pitwall", X = 0, Y = 0, W = 1920, H = 480, Text = "", Float = true });
 		return l;
 	}
 

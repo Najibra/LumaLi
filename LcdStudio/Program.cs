@@ -111,6 +111,18 @@ public static class Program
 			string[] wk = (args2.SkipWhile((string x) => x != "--demo-weather").Skip(1).FirstOrDefault() ?? "Clear").Split(',');
 			Weather.Demo(wk[0], day: !(wk.Length > 1 && wk[1] == "night"));
 		}
+		// --demo-gpu [game|idle]: made-up apps on the graphics card and game frame times, for Pit Wall previews
+		bool demoGpu = args2.Contains("--demo-gpu");
+		if (demoGpu)
+		{
+			string kind = args2.SkipWhile((string x) => x != "--demo-gpu").Skip(1).FirstOrDefault() ?? "game";
+			GpuApps.Demo = DemoGpu(kind != "idle");
+			if (kind != "idle")
+			{
+				var rnd = new Random(7);
+				Sensors.DemoFrameTimes = Enumerable.Range(0, 220).Select((int i) => i is 61 or 150 ? 41f : i == 151 ? 28f : 6.9f + (float)rnd.NextDouble() * 1.6f).ToArray();
+			}
+		}
 		if (args2.Contains("--render-layout"))
 		{
 			string[] a2 = args2.SkipWhile((string x) => x != "--render-layout").Skip(1).ToArray();
@@ -166,6 +178,14 @@ public static class Program
 						engine3.Sensors.Set(key, i == 119 ? now : v);
 					}
 				}
+			}
+			if (demoGpu && Sensors.DemoFrameTimes != null)
+			{
+				engine3.Sensors.Set("game.fps", 144f);
+				engine3.Sensors.Set("game.low", 97f);
+				engine3.Sensors.Set("game.frametime", 6.9f);
+				engine3.Sensors.Set("game.stutter", 2f);
+				engine3.Sensors.SetText("game.name", "Starfall Odyssey");
 			}
 			Pin();
 			for (int j = 0; j < 4; j++)
@@ -675,6 +695,38 @@ public static class Program
 			File.WriteAllLines(file, lines);
 			return 0;
 		}
+		if (args2.Contains("--gpu-apps"))
+		{
+			// --gpu-apps <file> [seconds]: samples the apps on the graphics card every 2 s and writes what Pit Wall would
+			// show (GPU share by engine, graphics memory). Needs no administrator rights; touches no device.
+			string[] a = args2.SkipWhile((string x) => x != "--gpu-apps").Skip(1).ToArray();
+			string file = a.FirstOrDefault() ?? "gpu-apps.txt";
+			int seconds = a.Length > 1 && int.TryParse(a[1], out int sec) ? sec : 10;
+			var lines = new List<string>();
+			using (var apps = new GpuApps())
+			{
+				for (int i = 0; i <= seconds / 2; i++)
+				{
+					GpuAppsSnapshot? snap = apps.Sample(0);
+					if (apps.Problem.Length > 0)
+					{
+						lines.Add("problem: " + apps.Problem);
+						break;
+					}
+					if (snap != null)
+					{
+						lines.Add($"t={i * 2}s  card memory in use {snap.VramUsed:0.00} GB, sample took {apps.LastCostMs:0.0} ms");
+						foreach (GpuApp app in snap.Apps)
+						{
+							lines.Add($"  {app.Name,-26} gpu {app.Gpu,5:0.0}%  3d {app.ThreeD,5:0.0}  compute {app.Compute,5:0.0}  encode {app.Encode,5:0.0}  decode {app.Decode,5:0.0}  vram {app.Vram,6:0.00} GB  shared {app.Shared,5:0.00} GB  {app.Tag}");
+						}
+					}
+					Thread.Sleep(2000);
+				}
+			}
+			File.WriteAllLines(file, lines);
+			return 0;
+		}
 		if (args2.Contains("--fps-probe"))
 		{
 			// --fps-probe <file> [seconds]: counts presented frames for a while and writes each app's frame rate. Needs
@@ -961,6 +1013,23 @@ public static class Program
 
 	[DllImport("user32.dll")]
 	private static extern nint SendMessage(nint h, int msg, nint w, nint l);
+
+	/// <summary>Made-up apps on the graphics card for previews: a game with a browser, a chat app and a recorder beside it.</summary>
+	private static GpuAppsSnapshot DemoGpu(bool game)
+	{
+		var apps = new List<GpuApp>();
+		if (game)
+		{
+			apps.Add(new GpuApp { Name = "Starfall Odyssey", Gpu = 86f, ThreeD = 86f, Vram = 9.6f, Shared = 0.4f, IsGame = true });
+		}
+		apps.Add(new GpuApp { Name = "Google Chrome", Gpu = game ? 9f : 14f, ThreeD = 9f, Decode = 3f, Vram = 1.7f, Shared = 0.3f });
+		apps.Add(new GpuApp { Name = "OBS Studio", Gpu = 6f, ThreeD = 2f, Encode = 6f, Vram = 0.6f });
+		apps.Add(new GpuApp { Name = "Discord", Gpu = 2f, ThreeD = 2f, Vram = 0.35f });
+		apps.Add(new GpuApp { Name = "Windows desktop", Gpu = 1f, ThreeD = 1f, Vram = 0.48f });
+		apps.Add(new GpuApp { Name = "Wallpaper Engine", Gpu = 0.4f, ThreeD = 0.4f, Vram = 0.22f });
+		apps.Add(new GpuApp { Name = "Steam", Gpu = 0f, Vram = 0.12f });
+		return new GpuAppsSnapshot { Apps = apps, VramUsed = apps.Sum((GpuApp a) => a.Vram) };
+	}
 
 	private static string EditorTest(MainForm form, Engine engine)
 	{

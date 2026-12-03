@@ -255,6 +255,7 @@ public sealed partial class ScreenRenderer : IDisposable
 				case "machined":
 				case "telemetry":
 				case "nowplaying":
+				case "pitwall":
 					flag3 = true;
 					break;
 				default:

@@ -40,7 +40,7 @@ public sealed partial class ScreenRenderer
 	{
 		if (w.Effect != "nowplaying" || w.Kind != WidgetKind.Panel)
 		{
-			return false;
+			return DrawPitWall(g, w, r, t);
 		}
 		NowPlayingScene(g, t);
 		return true;

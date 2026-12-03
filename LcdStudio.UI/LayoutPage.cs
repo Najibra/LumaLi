@@ -487,7 +487,7 @@ public sealed class LayoutPage : Page
 				});
 			};
 			formGrid.Add((w.Kind == WidgetKind.Panel) ? "Title" : "Text", text);
-			Select insert = new Select(new string[1] { "Insert reading…" }.Concat(Sensors.Catalog.Select((SensorDef d) => d.Key)).Concat(new string[8] { "time", "date", "cpu.name", "gpu.name", "uptime", "group1.rpm", "group2.rpm", "group3.rpm" }), "Insert reading…")
+			Select insert = new Select(new string[1] { "Insert reading…" }.Concat(Sensors.Catalog.Select((SensorDef d) => d.Key)).Concat(new string[11] { "time", "date", "cpu.name", "gpu.name", "game.name", "gpu.app", "bg.app", "uptime", "group1.rpm", "group2.rpm", "group3.rpm" }), "Insert reading…")
 			{
 				Width = Theme.S(280f)
 			};

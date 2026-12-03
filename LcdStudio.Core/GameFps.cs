@@ -134,7 +134,7 @@ public sealed class GameFps : IDisposable
 				me._presents[r->ProcessId] = q = new Queue<long>();
 			}
 			q.Enqueue(r->TimeStamp);
-			long old = r->TimeStamp - me._qpcFrequency * 3;
+			long old = r->TimeStamp - me._qpcFrequency * 10; // ten seconds, for the lows and the stutters
 			while (q.Count > 0 && q.Peek() < old)
 			{
 				q.Dequeue();
@@ -156,6 +156,7 @@ public sealed class GameFps : IDisposable
 			float? rate = FromRtss(pid) ?? FromTrace(pid);
 			if (rate.HasValue)
 			{
+				GamePid = pid;
 				if (pid == front && pid != _lastGame)
 				{
 					_lastGame = pid;
@@ -171,10 +172,81 @@ public sealed class GameFps : IDisposable
 				return rate;
 			}
 		}
+		GamePid = 0;
 		return null;
 	}
 
 	private uint _lastGame;
+
+	/// <summary>The process whose frame rate <see cref="Read"/> returned last (0 when none).</summary>
+	public uint GamePid { get; private set; }
+
+	/// <summary>
+	/// How smooth the game runs, from its own present times over the last ten seconds (the trace only, so as
+	/// administrator): the average frame time (ms) over the last second, the 1 % low frame rate (the rate the slowest
+	/// 1 % of frames would make), and stutters: frames that took over twice the typical time and at least 25 ms.
+	/// </summary>
+	public (float FrameMs, float Low1, int Stutters)? Stats(uint pid)
+	{
+		float[]? ms = FrameTimes(pid, 4000);
+		if (ms == null || ms.Length < 20)
+		{
+			return null;
+		}
+		float[] sorted = (float[])ms.Clone();
+		Array.Sort(sorted);
+		float median = sorted[sorted.Length / 2];
+		// the slowest 1 %: the average of the frame times at and above the 99th percentile
+		int from = Math.Min(sorted.Length - 1, (int)Math.Floor(sorted.Length * 0.99));
+		double slow = 0.0;
+		for (int i = from; i < sorted.Length; i++)
+		{
+			slow += sorted[i];
+		}
+		slow /= sorted.Length - from;
+		int stutters = 0;
+		foreach (float f in ms)
+		{
+			if (f >= 25f && f > median * 2f)
+			{
+				stutters++;
+			}
+		}
+		double lastSecond = 0.0;
+		int n = 0;
+		for (int i = ms.Length - 1; i >= 0 && lastSecond < 1000.0; i--)
+		{
+			lastSecond += ms[i];
+			n++;
+		}
+		return ((float)(lastSecond / Math.Max(1, n)), slow > 0.0 ? (float)(1000.0 / slow) : 0f, stutters);
+	}
+
+	/// <summary>The time each of the process's last frames took (ms), oldest first, at most max of them; null without the trace.</summary>
+	public float[]? FrameTimes(uint pid, int max)
+	{
+		if (_session == 0 || pid == 0)
+		{
+			return null;
+		}
+		lock (_presents)
+		{
+			if (!_presents.TryGetValue(pid, out Queue<long>? q) || q.Count < 2)
+			{
+				return null;
+			}
+			long[] at = q.ToArray();
+			Array.Sort(at); // events can arrive slightly out of order between buffers
+			int count = Math.Min(max, at.Length - 1);
+			var ms = new float[count];
+			for (int i = 0; i < count; i++)
+			{
+				int j = at.Length - count + i;
+				ms[i] = (float)((at[j] - at[j - 1]) * 1000.0 / _qpcFrequency);
+			}
+			return ms;
+		}
+	}
 
 	private float? FromTrace(uint pid)
 	{
