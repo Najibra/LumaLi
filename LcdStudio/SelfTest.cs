@@ -74,6 +74,17 @@ internal static class SelfTest
 		{
 			Check("model", ok: false, ex4.ToString());
 		}
+		try
+		{
+			foreach (var (name, ok, detail) in LcdStudio.Core.GpuGuard.SelfCheck())
+			{
+				Check(name, ok, detail);
+			}
+		}
+		catch (Exception ex5)
+		{
+			Check("gpu guard", ok: false, ex5.ToString());
+		}
 		StringBuilder report = Report;
 		StringBuilder.AppendInterpolatedStringHandler handler = new StringBuilder.AppendInterpolatedStringHandler(17, 2, report);
 		handler.AppendLiteral("\n");

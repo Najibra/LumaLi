@@ -553,7 +553,7 @@ public sealed class GpuGuard
 			score += 20;
 			reasons.Insert(0, "the file changed since you trusted it");
 		}
-		string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
+		string level = Level(score);
 		// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
 		bool sustained = st.Busy >= 3 || st.HidFromMonitor || st.StopsWhenYouReturn >= 3;
 		bool byIdentity = minerName || PoolWord(st.CommandLine) != null || Disguised(st.Exe, st) || st.MinerFile.Length > 0 || st.ConfigPool.Length > 0;
@@ -834,6 +834,71 @@ public sealed class GpuGuard
 			score -= 20;
 		}
 		return (score, why);
+	}
+
+	/// <summary>
+	/// Checks the scoring against the table in docs/PIT-WALL.md, for --test: each case is a made-up program and the
+	/// score it must get. Returns (case, ok, detail) so a change to a weight shows up as a failing case, not a surprise.
+	/// </summary>
+	/// <summary>60 points or more is Suspicious, 35 or more is Watch.</summary>
+	private static string Level(int score) => score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
+
+	public static List<(string Name, bool Ok, string Detail)> SelfCheck()
+	{
+		var results = new List<(string, bool, string)>();
+		DateTime game = new DateTime(2026, 1, 1, 20, 0, 0);
+		DateTime before = game.AddMinutes(-10);
+		const string ok = "C:\\Program Files\\Vendor\\app.exe";
+		void Case(string name, int want, Action<Proc> setup, GpuProc? p = null, bool hasWindow = false, DateTime? gameStarted = null)
+		{
+			var st = new Proc { Exe = "app", Path = ok, Signed = false };
+			setup(st);
+			p ??= new GpuProc { Exe = st.Exe, Gpu = 0f };
+			bool minerName = IsMinerName(st.Exe);
+			var (score, why) = Judge(p, st, hasWindow, minerName, gameStarted, before);
+			results.Add(($"guard: {name} scores {want}", score == want, $"got {score}: {string.Join("; ", why)}"));
+		}
+		var compute = new GpuProc { Gpu = 50f, Compute = 50f };
+		var threeD = new GpuProc { Gpu = 30f, ThreeD = 30f };
+		var vram = new GpuProc { Vram = 2f };
+		// one sign at a time, on an unsigned program in a normal folder (unsigned: +20 in every case below)
+		Case("an unsigned program", 20, st => { });
+		Case("a signed program doing nothing", 0, st => st.Signed = true);
+		Case("a miner's name", 100, st => st.Exe = "xmrig");
+		Case("\"miner\" in the name", 65, st => st.Exe = "coolminer");
+		Case("a pool word", 100, st => st.CommandLine = "app.exe -o stratum+tcp://pool:3333");
+		Case("a pool port", 100, st => st.CommandLine = "app.exe -o pool.example:14444 -u x");
+		Case("a dev server port is not a pool", 20, st => st.CommandLine = "app.exe --url localhost:8888");
+		Case("a Monero wallet", 100, st => st.CommandLine = "app.exe -u 4" + new string('A', 94));
+		Case("a renamed miner file", 100, st => st.MinerFile = "XMRig 6.21");
+		Case("a config file pool", 80, st => st.ConfigPool = "pool.example:3333");
+		Case("a disguised Windows name", 80, st => { st.Exe = "svchost"; st.Path = "C:\\Users\\x\\svchost.exe"; });
+		Case("hid from Task Manager", 80, st => st.HidFromMonitor = true);
+		Case("compute with no window", 60, st => { }, compute);
+		Case("3D with no window", 40, st => { }, threeD);
+		Case("3D in a window", 20, st => { }, threeD, hasWindow: true);
+		Case("graphics memory with no window", 35, st => { }, vram);
+		Case("stops when you return", 70, st => st.StopsWhenYouReturn = 3);
+		Case("stops when you return, twice", 20, st => st.StopsWhenYouReturn = 2);
+		Case("came back after Task Manager", 40, st => st.ResumedAfterMonitor = true);
+		Case("worked while away", 35, st => st.WorkedWhileAway = true);
+		Case("runs from Temp", 40, st => st.Path = "C:\\Users\\x\\AppData\\Local\\Temp\\app.exe");
+		Case("runs from AppData\\Local", 30, st => st.Path = "C:\\Users\\x\\AppData\\Local\\app\\app.exe");
+		Case("started 60 s after the game", 35, st => st.Started = game.AddSeconds(60), gameStarted: game);
+		Case("started an hour before the game", 20, st => st.Started = game.AddHours(-1), gameStarted: game);
+		Case("woke 60 s after the game", 60, st => { st.Started = game.AddHours(-1); st.TrackedAt = game.AddSeconds(60); }, threeD, gameStarted: game);
+		// what vouches for a program
+		Case("signed, in a normal place, compute with no window", 20, st => st.Signed = true, compute);
+		Case("signed, but stops when you return: timing ignored", 0, st => { st.Signed = true; st.StopsWhenYouReturn = 5; });
+		Case("Windows' own, compute with no window", 20, st => { st.Exe = "svchost"; st.Path = "C:\\Windows\\System32\\svchost.exe"; st.InWindows = true; st.Signed = null; }, compute);
+		Case("signed miner keeps its score", 80, st => { st.Signed = true; st.Exe = "xmrig"; });
+		Case("signature not checked yet", 0, st => st.Signed = null);
+		// what the thresholds make of typical cases
+		Case("a renamed miner from Temp, busy, no window", 160, st => { st.MinerFile = "XMRig 6.21"; st.Path = "C:\\Users\\x\\AppData\\Local\\Temp\\updater.exe"; }, compute);
+		Case("a signed game launcher in the background", 0, st => st.Signed = true, threeD, hasWindow: true);
+		results.Add(("guard: levels at 60 and 35", Level(60) == "Suspicious" && Level(59) == "Watch" && Level(35) == "Watch" && Level(34) == "", $"{Level(60)}/{Level(59)}/{Level(35)}/{Level(34)}"));
+		results.Add(("guard: odd folders", OddFolder("C:\\$Recycle.Bin\\a.exe") == "the Recycle Bin" && OddFolder("C:\\Users\\x\\Downloads\\a.exe") == "Downloads" && OddFolder(ok) == "", ""));
+		return results;
 	}
 
 	private static bool Disguised(string exe, Proc st) => WindowsNames.Contains(exe) && st.Path.Length > 0 && !st.InWindows;
