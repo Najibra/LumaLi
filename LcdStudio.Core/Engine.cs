@@ -1649,7 +1649,8 @@ public sealed class Engine : IDisposable
 						effectSettings = (flag ? Lighting.Warmed(FanSettingsNow(lighting, fanEffect), lighting, lighting.React ? _reactStep : 0) : lighting.Strip);
 					}
 					// only while LumaLi drives the strip: before lighting is chosen it is left alone, and would stay red
-					if (lighting.StripOn && Settings.Lighting.Applied && GuardAlerting)
+					bool drivingStrip = Settings.Lighting.Applied || Settings.Smart.StripFollowsMonitor && MonitorPalette is { Length: >= 2 } || lighting.StripMatchesScreen && _screenGlow != null;
+					if (lighting.StripOn && drivingStrip && GuardAlerting)
 					{
 						// GPU Guard's alert: the whole strip breathes red, twice a second, at least at 60 % brightness
 						double level = Math.Max(0.6, Math.Clamp(lighting.Strip.Brightness, 0, 100) / 100.0);

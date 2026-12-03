@@ -545,7 +545,7 @@ internal static class GuardForensics
 			}
 			if (pause)
 			{
-				PausedByUs[key] = 1;
+				PausedByUs[key] = DateTime.Now;
 			}
 			else
 			{
@@ -562,7 +562,23 @@ internal static class GuardForensics
 	}
 
 	/// <summary>The processes LumaLi paused (by id and start time), so it can always resume them, finding or not.</summary>
-	private static readonly ConcurrentDictionary<(uint Pid, DateTime Started), byte> PausedByUs = new ConcurrentDictionary<(uint, DateTime), byte>();
+	private static readonly ConcurrentDictionary<(uint Pid, DateTime Started), DateTime> PausedByUs = new ConcurrentDictionary<(uint, DateTime), DateTime>();
+
+	/// <summary>When LumaLi paused it (DateTime.MinValue when it didn't).</summary>
+	internal static DateTime PausedAt(uint pid, DateTime started) => PausedByUs.TryGetValue((pid, started), out DateTime at) ? at : DateTime.MinValue;
+
+	/// <summary>
+	/// Something else resumed a process LumaLi paused (a watchdog, a process tool): LumaLi no longer counts it as paused,
+	/// so its card offers Pause again and its behaviour counts again.
+	/// </summary>
+	internal static void ResumedElsewhere(uint pid, DateTime started)
+	{
+		if (PausedByUs.TryRemove((pid, started), out _))
+		{
+			ResumedAt[(pid, started)] = DateTime.Now;
+			Log.Write($"gpu guard: process {pid}, paused by LumaLi, was resumed by something else");
+		}
+	}
 
 	/// <summary>When LumaLi resumed each process it had paused.</summary>
 	private static readonly ConcurrentDictionary<(uint Pid, DateTime Started), DateTime> ResumedAt = new ConcurrentDictionary<(uint, DateTime), DateTime>();

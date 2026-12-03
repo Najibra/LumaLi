@@ -151,6 +151,9 @@ public sealed class GpuGuard
 		/// <summary>What starts it with Windows (looked up once it is flagged; null until known).</summary>
 		public List<string>? Startup;
 
+		/// <summary>Samples in a row it worked the card while LumaLi had it paused.</summary>
+		public int WorkWhilePaused;
+
 		/// <summary>It has been recorded as a finding, so its startup entries are worth looking up.</summary>
 		public bool Recorded;
 
@@ -178,6 +181,11 @@ public sealed class GpuGuard
 		try
 		{
 			var fi = new FileInfo(path);
+			if (!fi.Exists)
+			{
+				// gone or renamed while it runs: what was known about it stands
+				return null;
+			}
 			key = $"{path}|{fi.LastWriteTimeUtc.Ticks}|{fi.Length}";
 		}
 		catch
@@ -325,10 +333,8 @@ public sealed class GpuGuard
 
 	public void Hide(GuardFinding f)
 	{
-		if (f.Paused)
-		{
-			Pause(f, false);
-		}
+		// every process of that program LumaLi paused goes on: their cards, and Resume buttons, go with this one
+		ResumeWhere((GuardFinding x) => x.Key == f.Key);
 		lock (_findings)
 		{
 			_hidden.Add(f.Key);
@@ -337,7 +343,27 @@ public sealed class GpuGuard
 	}
 
 	/// <summary>Call after the trusted list changed, so the screens drop the program at once.</summary>
-	public void Refresh() => Publish();
+	public void Refresh()
+	{
+		// a program just trusted: whatever LumaLi paused of it goes on before its cards go
+		ResumeWhere((GuardFinding x) => Trusted(x.Path, mayHash: false));
+		Publish();
+	}
+
+	/// <summary>Resumes the paused findings that match (taken under the lock, resumed outside it).</summary>
+	private void ResumeWhere(Func<GuardFinding, bool> match)
+	{
+		List<GuardFinding> paused;
+		lock (_findings)
+		{
+			paused = _findings.Where((GuardFinding x) => GuardForensics.IsPaused(x.Pid, x.FirstSeenStart) && match(x)).ToList();
+		}
+		foreach (GuardFinding x in paused)
+		{
+			x.Paused = true;
+			Pause(x, false);
+		}
+	}
 
 	private static readonly HashSet<string> Miners = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
 	{
@@ -608,6 +634,21 @@ public sealed class GpuGuard
 		{
 			// asked every sample (a cached answer, keyed by the file's version), so a file replaced under a running name is seen
 			st.Signed = SignedLater(st.Path) ?? st.Signed;
+		}
+		// a process LumaLi paused can't work; if it does, two samples in a row well after the pause (the counters average
+		// over the samples), something else resumed it
+		DateTime pausedAt = GuardForensics.PausedAt(p.Pid, st.Started);
+		if (pausedAt != DateTime.MinValue && (now - pausedAt).TotalSeconds > 10.0 && p.Gpu >= 5f)
+		{
+			if (++st.WorkWhilePaused >= 2)
+			{
+				GuardForensics.ResumedElsewhere(p.Pid, st.Started);
+				st.WorkWhilePaused = 0;
+			}
+		}
+		else
+		{
+			st.WorkWhilePaused = 0;
 		}
 		bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
 		st.Busy = busyNow ? st.Busy + 1 : 0;
@@ -963,7 +1004,13 @@ public sealed class GpuGuard
 		string parentOdd = st.ParentPath.Length > 0 ? OddFolder(st.ParentPath) : "";
 		int cut = st.ParentPath.LastIndexOf('\\');
 		string parentDir = cut > 0 ? st.ParentPath[..cut] : "";
-		bool parentAtHome = parentDir.Length > 0 && st.Path.StartsWith(parentDir + "\\", StringComparison.OrdinalIgnoreCase);
+		// a launcher beside its worker, in its own folder; not one sitting loose in Temp or Downloads, where anything lands
+		string parentFolder = parentDir[(parentDir.LastIndexOf('\\') + 1)..];
+		bool looseRoot = parentFolder.Equals("Temp", StringComparison.OrdinalIgnoreCase) || parentFolder.Equals("Downloads", StringComparison.OrdinalIgnoreCase)
+			|| parentFolder.Equals("Public", StringComparison.OrdinalIgnoreCase) || parentFolder.Equals("ProgramData", StringComparison.OrdinalIgnoreCase)
+			|| parentFolder.Equals("Roaming", StringComparison.OrdinalIgnoreCase) || parentFolder.Equals("Local", StringComparison.OrdinalIgnoreCase)
+			|| parentFolder.StartsWith("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) || parentDir.Contains("\\$Recycle.Bin", StringComparison.OrdinalIgnoreCase);
+		bool parentAtHome = parentDir.Length > 0 && !looseRoot && st.Path.StartsWith(parentDir + "\\", StringComparison.OrdinalIgnoreCase);
 		if (unsigned && !hasWindow && st.ParentExe.Length > 0 && GuardForensics.ScriptParents.Contains(st.ParentExe))
 		{
 			Add(15, $"a script started it ({st.ParentExe})");
@@ -1079,6 +1126,7 @@ public sealed class GpuGuard
 		Case("signed in AppData\\Local, started by itself there", 0, st => { st.Signed = true; st.Path = "C:\\Users\\x\\AppData\\Local\\Programs\\Ollama\\ollama.exe"; st.ParentExe = "ollama"; st.ParentPath = "C:\\Users\\x\\AppData\\Local\\Programs\\Ollama\\ollama app.exe"; });
 		Case("signed, started by cmd, no window: ignored", 0, st => { st.Signed = true; st.ParentExe = "cmd"; });
 		Case("unsigned, started by its own launcher in Temp", 40, st => { st.Path = "C:\\Users\\x\\AppData\\Local\\Temp\\tool\\worker.exe"; st.ParentExe = "tool"; st.ParentPath = "C:\\Users\\x\\AppData\\Local\\Temp\\tool\\tool.exe"; });
+		Case("unsigned, started by a dropper loose in Temp", 55, st => { st.Path = "C:\\Users\\x\\AppData\\Local\\Temp\\sub\\worker.exe"; st.ParentExe = "setup"; st.ParentPath = "C:\\Users\\x\\AppData\\Local\\Temp\\setup.exe"; });
 		Case("no path, 3D with no window", 30, st => { st.Path = ""; st.Signed = null; }, threeD);
 		results.Add(("guard: makers", GuardForensics.ClaimedMaker("Microsoft Corporation") == "Microsoft" && GuardForensics.ClaimedMaker("Advanced Micro Devices, Inc.") == "AMD" && GuardForensics.ClaimedMaker("AMD Inc.") == "AMD"
 			&& GuardForensics.ClaimedMaker("Intel Corporation") == "Intel" && GuardForensics.ClaimedMaker("NVIDIA Corporation") == "NVIDIA" && GuardForensics.ClaimedMaker("Google LLC") == "Google"
