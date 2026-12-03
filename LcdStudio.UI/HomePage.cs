@@ -216,15 +216,11 @@ public sealed class HomePage : Page
 							{
 								return;
 							}
-							try
+							// ends it only if it is still the very process that was flagged (the dialog may have been open a while)
+							string? error = GpuGuard.End(f);
+							if (error != null)
 							{
-								using var p = System.Diagnostics.Process.GetProcessById((int)f.Pid);
-								p.Kill();
-								f.Running = false;
-							}
-							catch (Exception ex)
-							{
-								MessageBox.Show("Windows didn't let LumaLi end it (" + ex.Message + "). Run LumaLi as administrator, or end it in Task Manager.", "GPU Guard");
+								MessageBox.Show(error, "GPU Guard");
 							}
 						}),
 						(Control?)new Btn("It's mine, trust it", delegate
@@ -242,6 +238,7 @@ public sealed class HomePage : Page
 								}
 							}
 							E.SaveSoon();
+							E.Sensors.Guard.Refresh();
 							_guard.Visible = false;
 						}),
 						(Control?)new Btn("Hide", delegate

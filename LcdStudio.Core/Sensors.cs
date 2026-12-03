@@ -290,7 +290,21 @@ public sealed class Sensors : IDisposable
 	public GpuGuard Guard { get; } = new GpuGuard();
 
 	/// <summary>Keeps the apps on the GPU sampled all the time (every 4 s), for GPU Guard; the full app sets it.</summary>
-	public bool GuardOn { get; set; }
+	public bool GuardOn
+	{
+		get => _guardOn;
+		set
+		{
+			if (_guardOn && !value)
+			{
+				Guard.Clear(); // nothing it found stays on a screen once it is off
+			}
+			_guardOn = value;
+			Guard.Enabled = value;
+		}
+	}
+
+	private bool _guardOn;
 
 	private DateTime? _gameStarted;
 
@@ -349,9 +363,13 @@ public sealed class Sensors : IDisposable
 				if (!wanted && _gpuAppsNow != null)
 				{
 					_gpuAppsNow = null;
-					foreach (string k in new[] { "gpu.app.load", "game.gpu", "game.vram", "bg.gpu", "bg.vram" })
+					foreach (string k in new[] { "gpu.app.load", "game.gpu", "game.vram", "bg.gpu", "bg.vram", "guard.count" })
 					{
 						Remove(k);
+					}
+					foreach (string k in new[] { "gpu.app", "bg.app", "bg.app.load", "guard.app", "guard.why" })
+					{
+						_text.TryRemove(k, out _);
 					}
 				}
 				return;
@@ -384,7 +402,14 @@ public sealed class Sensors : IDisposable
 		}
 		// {guard.app} and {guard.why}: the most serious finding still running; guard.count, how many are suspicious
 		List<GuardFinding> found = Guard.Findings.Where((GuardFinding f) => f.Running).ToList();
-		Set("guard.count", found.Count((GuardFinding f) => f.Suspicious));
+		if (GuardOn || GpuGuard.Demo != null)
+		{
+			Set("guard.count", found.Count((GuardFinding f) => f.Suspicious));
+		}
+		else
+		{
+			Remove("guard.count");
+		}
 		GuardFinding? worst = found.FirstOrDefault();
 		if (worst != null)
 		{
@@ -401,6 +426,11 @@ public sealed class Sensors : IDisposable
 		{
 			_text["gpu.app"] = top.Name;
 			Set("gpu.app.load", top.Gpu);
+		}
+		else
+		{
+			_text.TryRemove("gpu.app", out _);
+			Remove("gpu.app.load");
 		}
 		GpuApp? game = snap.Game;
 		if (game != null)
@@ -421,6 +451,11 @@ public sealed class Sensors : IDisposable
 		{
 			_text["bg.app"] = hungry.Name;
 			_text["bg.app.load"] = hungry.Gpu.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+		}
+		else
+		{
+			_text.TryRemove("bg.app", out _);
+			_text.TryRemove("bg.app.load", out _);
 		}
 	}
 

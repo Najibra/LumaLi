@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace LcdStudio.Core;
 
@@ -89,7 +90,23 @@ public sealed class GpuGuard
 
 		public int AwayUse;
 
-		public bool HidFromMonitor;
+		public bool HidFromMonitor, WorkedWhileAway;
+
+		/// <summary>Its program's file name (from its path when known, so a reused process id can't mislead) and shown name.</summary>
+		public string Exe = "", Name = "";
+
+		/// <summary>Its GPU share over the last three samples, and the most it used just before a monitoring tool opened.</summary>
+		public readonly float[] Recent = new float[3];
+
+		public float PeakBeforeMonitor;
+
+		public void Push(float gpu)
+		{
+			Recent[0] = Recent[1];
+			Recent[1] = Recent[2];
+			Recent[2] = gpu;
+			LastGpu = gpu;
+		}
 	}
 
 	private readonly Dictionary<(uint Pid, DateTime Started), Proc> _procs = new Dictionary<(uint, DateTime), Proc>();
@@ -111,21 +128,11 @@ public sealed class GpuGuard
 	/// <summary>Made-up findings for previews (--demo-gpu).</summary>
 	public static List<GuardFinding>? Demo { get; set; }
 
-	/// <summary>What GPU Guard has found this run, the most serious first.</summary>
-	public List<GuardFinding> Findings
-	{
-		get
-		{
-			if (Demo != null)
-			{
-				return Demo;
-			}
-			lock (_findings)
-			{
-				return _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
-			}
-		}
-	}
+	/// <summary>What GPU Guard has found this run, the most serious first (as of the last sample; cheap to read).</summary>
+	public List<GuardFinding> Findings => Demo ?? (Enabled ? Volatile.Read(ref _current) : new List<GuardFinding>());
+
+	/// <summary>Off: no findings and no levels are reported (set by <see cref="Sensors.GuardOn"/>).</summary>
+	public bool Enabled { get; set; }
 
 	private Dictionary<string, string> _levels = new Dictionary<string, string>();
 
@@ -136,7 +143,7 @@ public sealed class GpuGuard
 		{
 			return Demo.FirstOrDefault((GuardFinding x) => x.Name == appName)?.Level;
 		}
-		return _levels.TryGetValue(appName, out string? level) ? level : null;
+		return Enabled && Volatile.Read(ref _levels).TryGetValue(appName, out string? level) ? level : null;
 	}
 
 	public void Hide(GuardFinding f)
@@ -145,7 +152,11 @@ public sealed class GpuGuard
 		{
 			_hidden.Add(f.Key);
 		}
+		Publish();
 	}
+
+	/// <summary>Call after the trusted list changed, so the screens drop the program at once.</summary>
+	public void Refresh() => Publish();
 
 	private static readonly HashSet<string> Miners = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
 	{
@@ -166,65 +177,111 @@ public sealed class GpuGuard
 	/// <summary>Tools people open to look for a busy process; some miners stop the moment one appears.</summary>
 	private static readonly string[] Monitors = { "Taskmgr", "procexp", "procexp64", "ProcessHacker", "SystemInformer", "perfmon", "resmon" };
 
+	/// <summary>When a monitoring tool last appeared; for a few samples after it, a process that drops to nothing is noticed.</summary>
+	private DateTime _monitorOpenedAt = DateTime.MinValue;
+
 	/// <summary>Looks at a fresh sample. gameStarted is when the game in front started (null without a game).</summary>
 	public void Tick(GpuAppsSnapshot snap, string gameName, DateTime? gameStarted)
 	{
 		DateTime now = DateTime.Now;
-		bool monitorOpen = Monitors.Any((string m) => Running(m));
+		// one list of every process per sample: the monitoring tools, and the program behind each window
+		var exeByPid = new Dictionary<uint, string>();
+		var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (Process proc in Process.GetProcesses())
+		{
+			try
+			{
+				exeByPid[(uint)proc.Id] = proc.ProcessName;
+				running.Add(proc.ProcessName);
+			}
+			catch
+			{
+			}
+			finally
+			{
+				proc.Dispose();
+			}
+		}
+		bool monitorOpen = Monitors.Any(running.Contains);
 		bool monitorJustOpened = monitorOpen && !_monitorWasOpen;
 		_monitorWasOpen = monitorOpen;
+		if (monitorJustOpened)
+		{
+			_monitorOpenedAt = now;
+		}
+		// the counters average the seconds between samples, so a pause shows fully a sample or two later
+		bool monitorRecent = (now - _monitorOpenedAt).TotalSeconds <= 12.0;
 		double away = IdleSeconds();
-		HashSet<uint> windowed = WindowPids();
-		// an app counts as having a window when any of its processes has one (a browser's GPU process has none itself)
-		var windowedExes = new HashSet<string>(snap.Procs.Where((GpuProc p) => windowed.Contains(p.Pid)).Select((GpuProc p) => p.Exe), StringComparer.OrdinalIgnoreCase);
-		var seen = new HashSet<(uint, DateTime)>();
+		uint front = ForegroundPid();
+		// an app counts as having a window when any of its processes has one (a browser's GPU process has none itself,
+		// and its window belongs to a process that may not touch the card at all)
+		// matched by the program's full path, so a miner calling itself chrome.exe doesn't borrow Chrome's window
+		var windowedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (uint pid in WindowPids())
+		{
+			string path = ImagePath(pid);
+			if (path.Length > 0)
+			{
+				windowedExes.Add(path);
+			}
+			else if (exeByPid.TryGetValue(pid, out string? exe))
+			{
+				windowedExes.Add(exe);
+			}
+		}
+		var inSample = new Dictionary<(uint, DateTime), GpuProc>();
+		foreach (GpuProc p in snap.Procs)
+		{
+			inSample[(p.Pid, p.Started)] = p;
+		}
+
+		// the moment a monitoring tool opens, remember how busy each process was just before
+		if (monitorJustOpened)
+		{
+			foreach (Proc st in _procs.Values)
+			{
+				st.PeakBeforeMonitor = st.Recent.Max();
+			}
+		}
+		var judged = new HashSet<(uint, DateTime)>();
 		foreach (GpuProc p in snap.Procs)
 		{
 			if (p.IsGame || p.Pid == (uint)Environment.ProcessId || p.Exe.Length == 0)
 			{
 				continue;
 			}
-			bool minerName = Miners.Contains(p.Exe) || p.Exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase);
-			if (p.Gpu < 3f && p.Vram < 0.3f && !minerName)
+			var key = (p.Pid, p.Started);
+			_procs.TryGetValue(key, out Proc? known);
+			bool minerName = IsMinerName(p.Exe) || known != null && IsMinerName(known.Exe);
+			if (p.Gpu < 3f && p.Vram < 0.3f && !minerName && known == null)
 			{
 				continue;
 			}
-			DateTime started = StartTime(p.Pid);
-			var key = (p.Pid, started);
-			seen.Add(key);
-			if (!_procs.TryGetValue(key, out Proc? st))
+			Proc st = known ?? (_procs[key] = Inspect(p.Pid, p.Started, p.Exe, p.Name));
+			judged.Add(key);
+			st.Push(p.Gpu);
+			Assess(p, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
+		}
+		// tracked processes that dropped out of the sample: they did nothing on the card this time
+		foreach (var (key, st) in _procs.ToList())
+		{
+			if (judged.Contains(key))
 			{
-				st = _procs[key] = Inspect(p.Pid, started);
+				continue;
 			}
-			bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
-			st.Busy = busyNow ? st.Busy + 1 : 0;
-			if (monitorJustOpened && st.LastGpu >= 15f && p.Gpu < 2f)
+			st.Push(0f);
+			st.Busy = 0;
+			st.AwayUse = 0;
+			if (monitorRecent && st.PeakBeforeMonitor >= 15f && !HasWindow(st, key.Item1, windowedExes, front) && Alive(key.Item1, key.Item2))
 			{
+				// it went to nothing the moment a monitoring tool opened: judged on what it did before
 				st.HidFromMonitor = true;
+				var ghost = new GpuProc { Pid = key.Item1, Started = key.Item2, Exe = st.Exe, Name = st.Name, Gpu = 0f, Vram = 0f };
+				Assess(ghost, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
 			}
-			if (away >= 180.0 && gameName.Length == 0 && p.Gpu >= 15f)
-			{
-				st.AwayUse++;
-			}
-			st.LastGpu = p.Gpu;
-			if (Trusted(st.Path.Length > 0 ? st.Path : p.Exe))
-			{
-				continue;
-			}
-			bool hasWindow = windowedExes.Contains(p.Exe);
-			var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted);
-			string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
-			// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
-			bool sustained = st.Busy >= 3 || st.HidFromMonitor;
-			bool byIdentity = minerName || st.CommandLine.Length > 0 && PoolWords.Any((string w) => st.CommandLine.Contains(w, StringComparison.OrdinalIgnoreCase)) || Disguised(p.Exe, st);
-			if (level.Length == 0 || !(sustained || byIdentity))
-			{
-				continue;
-			}
-			Record(p, st, level, score, reasons, gameName, now);
 		}
 		// processes that have gone: forget their state; their findings stay, marked as no longer running
-		foreach (var gone in _procs.Keys.Where((k) => !seen.Contains(k) && !Alive(k.Pid, k.Started)).ToList())
+		foreach (var gone in _procs.Keys.Where((k) => !inSample.ContainsKey(k) && !Alive(k.Item1, k.Item2)).ToList())
 		{
 			_procs.Remove(gone);
 		}
@@ -232,18 +289,146 @@ public sealed class GpuGuard
 		{
 			foreach (GuardFinding f in _findings)
 			{
-				f.Running = Alive(f.Pid, f.FirstSeenStart);
+				// still in the counters, or still alive: Windows may refuse to open it (elevated, protected) yet it runs
+				f.Running = inSample.ContainsKey((f.Pid, f.FirstSeenStart)) || Alive(f.Pid, f.FirstSeenStart);
 			}
 		}
+		Publish();
+	}
+
+	/// <summary>Scores one process for this sample and records it when it crosses a level.</summary>
+	private void Assess(GpuProc p, Proc st, (uint, DateTime) key, HashSet<string> windowedExes, uint front, double away, bool monitorRecent, string gameName, DateTime? gameStarted, DateTime now)
+	{
+		bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
+		st.Busy = busyNow ? st.Busy + 1 : 0;
+		// the window in front is someone at play or at work (a game LumaLi can't see the frame rate of, too)
+		bool hasWindow = HasWindow(st, p.Pid, windowedExes, front);
+		if (monitorRecent && st.PeakBeforeMonitor >= 15f && p.Gpu < 2f && !hasWindow)
+		{
+			st.HidFromMonitor = true;
+		}
+		// working the card while nobody is at the PC, sample after sample (a controller doesn't count as input, so a
+		// windowed program or the one in front never counts)
+		st.AwayUse = away >= 180.0 && gameName.Length == 0 && p.Gpu >= 15f && !hasWindow ? st.AwayUse + 1 : 0;
+		if (st.WorkedWhileAway)
+		{
+			st.WorkedWhileAway = true;
+		}
+		if (Trusted(st.Path.Length > 0 ? st.Path : st.Exe))
+		{
+			return;
+		}
+		bool minerName = IsMinerName(st.Exe) || IsMinerName(p.Exe);
+		var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted);
+		string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
+		// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
+		bool sustained = st.Busy >= 3 || st.HidFromMonitor;
+		bool byIdentity = minerName || PoolWord(st.CommandLine) != null || Disguised(st.Exe, st);
+		if (level.Length == 0 || !(sustained || byIdentity))
+		{
+			return;
+		}
+		Record(p, st, level, score, reasons, gameName, now);
+	}
+
+	/// <summary>Whether the program has a visible window (any of its processes), or is the one in front.</summary>
+	private static bool HasWindow(Proc st, uint pid, HashSet<string> windowed, uint front) =>
+		pid == front || (st.Path.Length > 0 ? windowed.Contains(st.Path) : windowed.Contains(st.Exe));
+
+	/// <summary>A process's program file, or "" when Windows won't say.</summary>
+	private static string ImagePath(uint pid)
+	{
+		IntPtr h = OpenProcess(0x1000, false, pid);
+		if (h == IntPtr.Zero)
+		{
+			return "";
+		}
+		try
+		{
+			var sb = new StringBuilder(1024);
+			int size = sb.Capacity;
+			return QueryFullProcessImageNameW(h, 0, sb, ref size) ? sb.ToString() : "";
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
+	}
+
+	private static bool IsMinerName(string exe) => exe.Length > 0 && (Miners.Contains(exe) || exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase));
+
+	private static string? PoolWord(string commandLine) => commandLine.Length == 0 ? null : PoolWords.FirstOrDefault((string w) => commandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
+
+	/// <summary>The findings and the per-app levels the screens read, rebuilt once per sample instead of on every frame.</summary>
+	private void Publish()
+	{
+		List<GuardFinding> list;
+		lock (_findings)
+		{
+			list = _findings.Where((GuardFinding f) => !_hidden.Contains(f.Key) && !Trusted(f.Key)).OrderByDescending((GuardFinding f) => f.Suspicious).ThenByDescending((GuardFinding f) => f.Running).ThenByDescending((GuardFinding f) => f.Score).ToList();
+		}
 		var levels = new Dictionary<string, string>();
-		foreach (GuardFinding f in Findings.Where((GuardFinding x) => x.Running))
+		foreach (GuardFinding f in list.Where((GuardFinding x) => x.Running))
 		{
 			if (!levels.ContainsKey(f.Name) || f.Suspicious)
 			{
 				levels[f.Name] = f.Level;
 			}
 		}
-		_levels = levels;
+		Volatile.Write(ref _current, list);
+		Volatile.Write(ref _levels, levels);
+	}
+
+	private List<GuardFinding> _current = new List<GuardFinding>();
+
+	/// <summary>Forgets everything (GPU Guard turned off): nothing stale stays on a screen.</summary>
+	public void Clear()
+	{
+		lock (_findings)
+		{
+			_findings.Clear();
+			_logged.Clear();
+		}
+		_procs.Clear();
+		_monitorWasOpen = false;
+		_monitorOpenedAt = DateTime.MinValue;
+		Volatile.Write(ref _current, new List<GuardFinding>());
+		Volatile.Write(ref _levels, new Dictionary<string, string>());
+	}
+
+	/// <summary>
+	/// Ends the flagged process, only if it is still the very process that was flagged: the check and the end go
+	/// through one handle, so its id can't be handed to another program in between. Returns an error, or null.
+	/// </summary>
+	public static string? End(GuardFinding f)
+	{
+		if (f.FirstSeenStart == default)
+		{
+			return "Windows doesn't let LumaLi look into this process, so it can't be sure it is still the same one. End it in Task Manager (run as administrator).";
+		}
+		IntPtr h = OpenProcess(0x0001 | 0x1000, false, f.Pid); // PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+		if (h == IntPtr.Zero)
+		{
+			int err = Marshal.GetLastWin32Error();
+			return err == 87 ? "It has already exited." : "Windows didn't let LumaLi end it. Run LumaLi as administrator, or end it in Task Manager.";
+		}
+		try
+		{
+			if (!GetProcessTimes(h, out long created, out _, out _, out _) || DateTime.FromFileTime(created) != f.FirstSeenStart)
+			{
+				return "It has already exited (another program now has its process id, and was left alone).";
+			}
+			if (!TerminateProcess(h, 1))
+			{
+				return "Windows didn't let LumaLi end it. Run LumaLi as administrator, or end it in Task Manager.";
+			}
+			f.Running = false;
+			return null;
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
 	}
 
 	private void Record(GpuProc p, Proc st, string level, int score, List<string> reasons, string gameName, DateTime now)
@@ -253,7 +438,7 @@ public sealed class GpuGuard
 			GuardFinding? f = _findings.FirstOrDefault((GuardFinding x) => x.Pid == p.Pid && x.FirstSeenStart == st.Started);
 			if (f == null)
 			{
-				f = new GuardFinding { Pid = p.Pid, Exe = p.Exe, Name = p.Name, Path = st.Path, DuringGame = gameName, FirstSeenStart = st.Started };
+				f = new GuardFinding { Pid = p.Pid, Exe = st.Exe, Name = st.Name, Path = st.Path, DuringGame = gameName, FirstSeenStart = st.Started };
 				_findings.Add(f);
 				if (_findings.Count > 50)
 				{
@@ -272,7 +457,7 @@ public sealed class GpuGuard
 			f.LastSeen = now;
 			if (_logged.Add(f.Key + "|" + f.Level) || raised)
 			{
-				string line = $"gpu guard: {f.Level}: {p.Exe} (pid {p.Pid}) score {score}: {string.Join("; ", reasons)}; {p.Gpu:0}% GPU, {p.Vram:0.00} GB; {st.Path}";
+				string line = $"gpu guard: {f.Level}: {st.Exe} (pid {p.Pid}) score {score}: {string.Join("; ", reasons)}; {p.Gpu:0}% GPU, {p.Vram:0.00} GB; {st.Path}";
 				Log.Write(line);
 				try
 				{
@@ -298,20 +483,20 @@ public sealed class GpuGuard
 		}
 		if (minerName)
 		{
-			Add(80, $"its name is a crypto miner's ({p.Exe})");
+			Add(80, $"its name is a crypto miner's ({st.Exe})");
 		}
-		else if (p.Exe.Contains("miner", StringComparison.OrdinalIgnoreCase))
+		else if (st.Exe.Contains("miner", StringComparison.OrdinalIgnoreCase))
 		{
 			Add(45, "\"miner\" is in its name");
 		}
-		string? pool = PoolWords.FirstOrDefault((string w) => st.CommandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
+		string? pool = PoolWord(st.CommandLine);
 		if (pool != null)
 		{
 			Add(80, $"its command line points at a mining pool (\"{pool}\")");
 		}
-		if (Disguised(p.Exe, st))
+		if (Disguised(st.Exe, st))
 		{
-			Add(60, $"named like the Windows process {p.Exe}, but not in Windows");
+			Add(60, $"named like the Windows process {st.Exe}, but not in Windows");
 		}
 		if (st.HidFromMonitor)
 		{
@@ -329,7 +514,7 @@ public sealed class GpuGuard
 		{
 			Add(15, $"it holds {p.Vram:0.0} GB of graphics memory with no window");
 		}
-		if (st.AwayUse >= 3)
+		if (st.WorkedWhileAway)
 		{
 			Add(15, "it works the GPU while you're away from the PC");
 		}
@@ -354,9 +539,12 @@ public sealed class GpuGuard
 				Add(15, $"it started {Math.Max(0, after):0} s after your game");
 			}
 		}
-		if (st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 && score > 0 && pool == null && !minerName)
+		// a signed program in a normal place, or Windows' own (in its folder, under its own name), is most likely what it
+		// says; not when it carries a miner's name or a pool, or hid from Task Manager
+		bool vouched = st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 || st.InWindows && !Disguised(st.Exe, st);
+		if (vouched && score > 0 && pool == null && !minerName && !st.HidFromMonitor)
 		{
-			score -= 20; // a signed program in Program Files is most likely what it says
+			score -= 20;
 		}
 		return (score, why);
 	}
@@ -402,9 +590,9 @@ public sealed class GpuGuard
 	}
 
 	/// <summary>Its path, command line and signature, read once.</summary>
-	private Proc Inspect(uint pid, DateTime started)
+	private Proc Inspect(uint pid, DateTime started, string exe, string name)
 	{
-		var st = new Proc { Started = started };
+		var st = new Proc { Started = started, Exe = exe, Name = name };
 		IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
 		if (h != IntPtr.Zero)
 		{
@@ -428,7 +616,17 @@ public sealed class GpuGuard
 			|| st.Path.StartsWith(System.IO.Path.Combine(win, "SysWOW64") + "\\", StringComparison.OrdinalIgnoreCase)
 			|| string.Equals(System.IO.Path.GetDirectoryName(st.Path), win, StringComparison.OrdinalIgnoreCase)
 			|| st.Path.StartsWith(System.IO.Path.Combine(win, "SystemApps") + "\\", StringComparison.OrdinalIgnoreCase));
-		if (st.Path.Length > 0 && !st.InWindows)
+		if (st.Path.Length > 0)
+		{
+			st.Exe = System.IO.Path.GetFileNameWithoutExtension(st.Path);
+		}
+		// Store (MSIX) apps carry no signature in the file: Windows checked the whole package when it was installed
+		string apps = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + "\\";
+		if (st.Path.StartsWith(apps, StringComparison.OrdinalIgnoreCase))
+		{
+			st.Signed = true;
+		}
+		else if (st.Path.Length > 0 && !st.InWindows)
 		{
 			if (!_signedByPath.TryGetValue(st.Path, out bool signed))
 			{
@@ -445,7 +643,7 @@ public sealed class GpuGuard
 		try
 		{
 			NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out int need);
-			if (need <= 0 || need > 65536)
+			if (need <= 0 || need > 1 << 17) // the text can be 32 767 characters, plus its header
 			{
 				return "";
 			}
@@ -514,23 +712,6 @@ public sealed class GpuGuard
 		}
 	}
 
-	private static DateTime StartTime(uint pid)
-	{
-		IntPtr h = OpenProcess(0x1000, false, pid);
-		if (h == IntPtr.Zero)
-		{
-			return default;
-		}
-		try
-		{
-			return GetProcessTimes(h, out long created, out _, out _, out _) ? DateTime.FromFileTime(created) : default;
-		}
-		finally
-		{
-			CloseHandle(h);
-		}
-	}
-
 	/// <summary>Whether that process (the same one, not a new one given its id) still runs.</summary>
 	private static bool Alive(uint pid, DateTime started)
 	{
@@ -553,14 +734,16 @@ public sealed class GpuGuard
 		}
 	}
 
-	private static bool Running(string name)
+	/// <summary>The process that owns the window in front.</summary>
+	private static uint ForegroundPid()
 	{
-		Process[] list = Process.GetProcessesByName(name);
-		foreach (Process p in list)
+		IntPtr w = GetForegroundWindow();
+		if (w == IntPtr.Zero)
 		{
-			p.Dispose();
+			return 0;
 		}
-		return list.Length > 0;
+		GetWindowThreadProcessId(w, out uint pid);
+		return pid;
 	}
 
 	/// <summary>Seconds since the last key press or mouse move.</summary>
@@ -631,8 +814,14 @@ public sealed class GpuGuard
 	[DllImport("user32.dll")]
 	private static extern bool GetLastInputInfo(ref LastInputInfo info);
 
-	[DllImport("kernel32.dll")]
+	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool TerminateProcess(IntPtr h, uint exitCode);
+
+	[DllImport("user32.dll")]
+	private static extern IntPtr GetForegroundWindow();
 
 	[DllImport("kernel32.dll")]
 	private static extern bool CloseHandle(IntPtr h);

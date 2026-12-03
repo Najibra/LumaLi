@@ -56,6 +56,9 @@ public sealed class GpuProc
 	public float Vram { get; init; }
 
 	public bool IsGame { get; init; }
+
+	/// <summary>When the process started (default when Windows won't say): with the id, it names one process for sure.</summary>
+	public DateTime Started { get; init; }
 }
 
 /// <summary>The apps on the graphics card at one moment, busiest first.</summary>
@@ -204,6 +207,7 @@ public sealed class GpuApps : IDisposable
 
 		// add up by app name; the game is kept apart by its process
 		var procs = new List<GpuProc>();
+		var present = new HashSet<uint>();
 		var groups = new Dictionary<string, (double D3, double Comp, double Enc, double Dec, double Other, double Vram, double Shared, bool Game)>(StringComparer.OrdinalIgnoreCase);
 		DateTime now = DateTime.UtcNow;
 		foreach (uint pid in engines.Keys.Concat(vram.Keys).Distinct())
@@ -243,6 +247,15 @@ public sealed class GpuApps : IDisposable
 				continue; // idle with a few MB: every app with a window has a context
 			}
 			bool game = pid == gamePid && gamePid != 0;
+			// a new process given a gone one's id must not inherit its name
+			DateTime started = StartTime(pid);
+			if (_started.TryGetValue(pid, out DateTime before) && before != started)
+			{
+				_names.Remove(pid);
+				_exes.Remove(pid);
+			}
+			_started[pid] = started;
+			present.Add(pid);
 			string name = Name(pid, now);
 			if (name.Length == 0)
 			{
@@ -257,15 +270,17 @@ public sealed class GpuApps : IDisposable
 				ThreeD = (float)Math.Min(100.0, d3),
 				Compute = (float)Math.Min(100.0, comp),
 				Vram = (float)(v / 1073741824.0),
-				IsGame = game
+				IsGame = game,
+				Started = started
 			});
 			string key = game ? "\u0001" + name : name;
 			groups.TryGetValue(key, out var g);
 			groups[key] = (g.D3 + d3, g.Comp + comp, g.Enc + enc, g.Dec + dec, Math.Max(g.Other, other), g.Vram + v, g.Shared + s, game);
 		}
-		// forget processes that have gone
-		foreach (uint gone in _names.Where((KeyValuePair<uint, (string Name, DateTime Seen)> kv) => (now - kv.Value.Seen).TotalSeconds > 60.0).Select((KeyValuePair<uint, (string Name, DateTime Seen)> kv) => kv.Key).ToList())
+		// forget processes that have gone (or gone quiet): their ids can be given to new processes
+		foreach (uint gone in _started.Keys.Where((uint pid) => !present.Contains(pid)).ToList())
 		{
+			_started.Remove(gone);
 			_names.Remove(gone);
 			_exes.Remove(gone);
 		}
@@ -293,6 +308,35 @@ public sealed class GpuApps : IDisposable
 	}
 
 	private readonly Dictionary<uint, string> _exes = new Dictionary<uint, string>();
+
+	private readonly Dictionary<uint, DateTime> _started = new Dictionary<uint, DateTime>();
+
+	/// <summary>When a process started (default when Windows won't say).</summary>
+	internal static DateTime StartTime(uint pid)
+	{
+		IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+		if (h == IntPtr.Zero)
+		{
+			return default;
+		}
+		try
+		{
+			return GetProcessTimes(h, out long created, out _, out _, out _) ? DateTime.FromFileTime(created) : default;
+		}
+		finally
+		{
+			CloseHandle(h);
+		}
+	}
+
+	[DllImport("kernel32.dll")]
+	private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool CloseHandle(IntPtr h);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
 
 	/// <summary>The program's file name, as Windows has it ("xmrig").</summary>
 	private string Exe(uint pid)

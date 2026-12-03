@@ -115,7 +115,8 @@ public static class Program
 		bool demoGpu = args2.Contains("--demo-gpu");
 		if (demoGpu)
 		{
-			string kind = args2.SkipWhile((string x) => x != "--demo-gpu").Skip(1).FirstOrDefault() ?? "game";
+			// "idle" for the no-game view; anything else (or the next option) is the game view
+			string kind = args2.SkipWhile((string x) => x != "--demo-gpu").Skip(1).FirstOrDefault() == "idle" ? "idle" : "game";
 			GpuApps.Demo = DemoGpu(kind != "idle");
 			if (kind != "idle")
 			{
@@ -703,7 +704,7 @@ public static class Program
 			string file = a.FirstOrDefault() ?? "gpu-apps.txt";
 			int seconds = a.Length > 1 && int.TryParse(a[1], out int sec) ? sec : 10;
 			var lines = new List<string>();
-			var guard = new GpuGuard();
+			var guard = new GpuGuard { Enabled = true };
 			using (var apps = new GpuApps())
 			{
 				for (int i = 0; i <= seconds / 2; i++)
