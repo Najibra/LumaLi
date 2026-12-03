@@ -1396,6 +1396,27 @@ public static class Program
 		{
 			engine.StartSensorsOnly();
 			Thread.Sleep(2500);
+			// the always-on GPU Guard: one sample of the apps on the card and the checks on it, five times
+			using (var apps = new GpuApps())
+			{
+				var guard = new GpuGuard { Enabled = true };
+				var sampleMs = new List<double>();
+				var guardMs = new List<double>();
+				int procs = 0;
+				for (int i = 0; i < 6; i++)
+				{
+					GpuAppsSnapshot? snap = apps.Sample(0);
+					if (snap != null)
+					{
+						sampleMs.Add(apps.LastCostMs);
+						guard.Tick(snap, "", null);
+						guardMs.Add(guard.LastTickMs);
+						procs = snap.Procs.Count;
+					}
+					Thread.Sleep(1000);
+				}
+				stringBuilder.AppendLine(sampleMs.Count == 0 ? "gpu apps: no sample (" + apps.Problem + ")" : $"gpu apps sample {Avg(sampleMs):0.0} ms ({procs} processes on the card), gpu guard checks {Avg(guardMs.Skip(1).DefaultIfEmpty(guardMs[0]).ToList()):0.0} ms (first {guardMs[0]:0.0} ms), every 4 s");
+			}
 			foreach (ScreenLayout item3 in engine.Layouts.Where((ScreenLayout l) => l.BuiltIn))
 			{
 				using ScreenRenderer screenRenderer = new ScreenRenderer(engine.Sensors);

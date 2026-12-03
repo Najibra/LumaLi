@@ -128,7 +128,24 @@ public sealed class GpuGuard
 
 	private readonly Dictionary<(uint Pid, DateTime Started), Proc> _procs = new Dictionary<(uint, DateTime), Proc>();
 
-	private readonly Dictionary<string, bool> _signedByPath = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool?> _signedByPath = new System.Collections.Concurrent.ConcurrentDictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// Whether the file is signed, when known. Checking a signature can take a moment (a big file, a cold disk), so it
+	/// runs on the thread pool; until it answers the file is neither "signed" nor "unsigned" to the scoring.
+	/// </summary>
+	private bool? SignedLater(string path)
+	{
+		if (_signedByPath.TryGetValue(path, out bool? known))
+		{
+			return known;
+		}
+		if (_signedByPath.TryAdd(path, null))
+		{
+			System.Threading.Tasks.Task.Run(() => _signedByPath[path] = IsSigned(path));
+		}
+		return null;
+	}
 
 	private readonly List<GuardFinding> _findings = new List<GuardFinding>();
 
@@ -350,6 +367,22 @@ public sealed class GpuGuard
 	/// <summary>Looks at a fresh sample. gameStarted is when the game in front started (null without a game).</summary>
 	public void Tick(GpuAppsSnapshot snap, string gameName, DateTime? gameStarted)
 	{
+		var cost = Stopwatch.StartNew();
+		try
+		{
+			TickCore(snap, gameName, gameStarted);
+		}
+		finally
+		{
+			LastTickMs = cost.Elapsed.TotalMilliseconds;
+		}
+	}
+
+	/// <summary>How long the last sample's checks took (ms), for --bench and to slow down on a slow PC.</summary>
+	public double LastTickMs { get; private set; }
+
+	private void TickCore(GpuAppsSnapshot snap, string gameName, DateTime? gameStarted)
+	{
 		DateTime now = DateTime.Now;
 		if (_watchingSince == DateTime.MaxValue)
 		{
@@ -485,6 +518,10 @@ public sealed class GpuGuard
 	/// <summary>Scores one process for this sample and records it when it crosses a level.</summary>
 	private void Assess(GpuProc p, Proc st, (uint, DateTime) key, HashSet<string> windowedExes, uint front, double away, bool monitorRecent, string gameName, DateTime? gameStarted, DateTime now)
 	{
+		if (st.Signed == null && st.Path.Length > 0 && !st.InWindows)
+		{
+			st.Signed = SignedLater(st.Path);
+		}
 		bool busyNow = p.Gpu >= 5f || p.Vram >= 0.5f;
 		st.Busy = busyNow ? st.Busy + 1 : 0;
 		// the window in front is someone at play or at work (a game LumaLi can't see the frame rate of, too)
@@ -878,11 +915,7 @@ public sealed class GpuGuard
 		}
 		else if (st.Path.Length > 0 && !st.InWindows)
 		{
-			if (!_signedByPath.TryGetValue(st.Path, out bool signed))
-			{
-				_signedByPath[st.Path] = signed = IsSigned(st.Path);
-			}
-			st.Signed = signed;
+			st.Signed = SignedLater(st.Path);
 		}
 		if (st.Path.Length > 0 && !st.InWindows)
 		{

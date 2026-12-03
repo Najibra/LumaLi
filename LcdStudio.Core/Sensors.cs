@@ -306,6 +306,11 @@ public sealed class Sensors : IDisposable
 
 	private bool _guardOn;
 
+	private bool _slowLogged;
+
+	/// <summary>What a GPU sample and GPU Guard's checks last cost (ms), for --bench and the device report.</summary>
+	public (double Sample, double Guard) GpuAppsCost => (_gpuApps?.LastCostMs ?? 0.0, Guard.LastTickMs);
+
 	private DateTime? _gameStarted;
 
 	private uint _gameStartedPid;
@@ -357,7 +362,14 @@ public sealed class Sensors : IDisposable
 		{
 			bool shown = Environment.TickCount64 - Interlocked.Read(ref _gpuAppsWanted) < 15000;
 			bool wanted = shown || GuardOn;
-			double every = (_gpuApps?.LastCostMs ?? 0.0) > 40.0 ? 5.0 : shown ? 2.0 : 4.0;
+			// a slow PC (counters slow with many processes) is sampled less often, so GPU Guard never costs frames
+			double cost = (_gpuApps?.LastCostMs ?? 0.0) + (GuardOn ? Guard.LastTickMs : 0.0);
+			double every = cost > 120.0 ? 15.0 : cost > 40.0 ? 5.0 : shown ? 2.0 : 4.0;
+			if (cost > 120.0 && !_slowLogged)
+			{
+				_slowLogged = true;
+				Log.Write($"gpu apps: a sample takes {cost:0} ms here; sampling every 15 s");
+			}
 			if (!wanted || (DateTime.UtcNow - _gpuAppsAt).TotalSeconds < every - 0.1)
 			{
 				if (!wanted && _gpuAppsNow != null)
