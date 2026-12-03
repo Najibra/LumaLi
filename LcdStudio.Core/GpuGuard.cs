@@ -100,6 +100,20 @@ public sealed class GpuGuard
 
 		public float PeakBeforeMonitor;
 
+		/// <summary>When LumaLi first saw it use the card.</summary>
+		public DateTime TrackedAt = DateTime.Now;
+
+		/// <summary>Rhythm: busy while you were away and not yet seen to stop when you came back; how often it did.</summary>
+		public bool AwayWorking;
+
+		public int StopsWhenYouReturn;
+
+		/// <summary>It went quiet while a monitoring tool was open; it came back the moment the tool closed.</summary>
+		public bool QuietWhileMonitored, ResumedAfterMonitor;
+
+		/// <summary>What the file says it is when that is a miner ("XMRig 6.21"), and a pool its config file names.</summary>
+		public string MinerFile = "", ConfigPool = "";
+
 		/// <summary>The graphics memory it held last time it was in the sample, and the most it has held.</summary>
 		public float LastVram, PeakVram;
 
@@ -178,9 +192,53 @@ public sealed class GpuGuard
 	};
 
 	/// <summary>Tools people open to look for a busy process; some miners stop the moment one appears.</summary>
-	private static readonly string[] Monitors = { "Taskmgr", "procexp", "procexp64", "ProcessHacker", "SystemInformer", "perfmon", "resmon" };
+	private static readonly string[] Monitors =
+	{
+		"Taskmgr", "procexp", "procexp64", "procexp64a", "ProcessHacker", "SystemInformer", "perfmon", "resmon", "procmon", "procmon64",
+		"HWiNFO64", "HWiNFO32", "GPU-Z", "OCCT", "aida64", "nvidia-smi"
+	};
 
 	private uint _lastFront, _frontBeforeMonitor;
+
+	private DateTime _monitorClosedAt = DateTime.MinValue;
+
+	private bool _monitorNowOpen;
+
+	/// <summary>When GPU Guard started watching: "woke up after your game" needs it to have watched before the game began.</summary>
+	private DateTime _watchingSince = DateTime.MaxValue;
+
+	/// <summary>
+	/// The timing of a program's work, sample by sample: whether it stops when you come back to the PC (and starts
+	/// again when you leave), and whether it hides while a monitoring tool is open and comes back when it closes.
+	/// </summary>
+	private void Rhythm(Proc st, float gpu, double away, DateTime now)
+	{
+		if (away >= 60.0 && gpu >= 10f)
+		{
+			st.AwayWorking = true;
+		}
+		else if (st.AwayWorking && away < 10.0)
+		{
+			// you just came back: an honest program carries on, a hiding one stops at once
+			if (gpu < 2f)
+			{
+				st.StopsWhenYouReturn++;
+			}
+			st.AwayWorking = false;
+		}
+		if (_monitorNowOpen && st.PeakBeforeMonitor >= 10f && gpu < 2f)
+		{
+			st.QuietWhileMonitored = true;
+		}
+		if (!_monitorNowOpen && st.QuietWhileMonitored && (now - _monitorClosedAt).TotalSeconds <= 12.0 && gpu >= 10f)
+		{
+			st.ResumedAfterMonitor = true;
+		}
+		if (!_monitorNowOpen && (now - _monitorClosedAt).TotalSeconds > 12.0)
+		{
+			st.QuietWhileMonitored = false;
+		}
+	}
 
 	/// <summary>
 	/// Whether going quiet when a monitoring tool opens can count against it. Opening Task Manager takes the focus, and
@@ -204,6 +262,10 @@ public sealed class GpuGuard
 	public void Tick(GpuAppsSnapshot snap, string gameName, DateTime? gameStarted)
 	{
 		DateTime now = DateTime.Now;
+		if (_watchingSince == DateTime.MaxValue)
+		{
+			_watchingSince = now;
+		}
 		// one list of every process per sample: the monitoring tools, and the program behind each window
 		var exeByPid = new Dictionary<uint, string>();
 		var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -224,13 +286,19 @@ public sealed class GpuGuard
 		}
 		bool monitorOpen = Monitors.Any(running.Contains);
 		bool monitorJustOpened = monitorOpen && !_monitorWasOpen;
+		bool monitorJustClosed = !monitorOpen && _monitorWasOpen;
 		_monitorWasOpen = monitorOpen;
 		if (monitorJustOpened)
 		{
 			_monitorOpenedAt = now;
 		}
+		if (monitorJustClosed)
+		{
+			_monitorClosedAt = now;
+		}
 		// the counters average the seconds between samples, so a pause shows fully a sample or two later
 		bool monitorRecent = (now - _monitorOpenedAt).TotalSeconds <= 12.0;
+		_monitorNowOpen = monitorOpen;
 		double away = IdleSeconds();
 		uint front = ForegroundPid();
 		// an app counts as having a window when any of its processes has one (a browser's GPU process has none itself,
@@ -285,6 +353,7 @@ public sealed class GpuGuard
 			Proc st = known ?? (_procs[key] = Inspect(p.Pid, p.Started, p.Exe, p.Name));
 			judged.Add(key);
 			st.Push(p.Gpu);
+			Rhythm(st, p.Gpu, away, now);
 			st.LastVram = p.Vram;
 			st.PeakVram = Math.Max(st.PeakVram, p.Vram);
 			Assess(p, st, key, windowedExes, front, away, monitorRecent, gameName, gameStarted, now);
@@ -297,6 +366,7 @@ public sealed class GpuGuard
 				continue;
 			}
 			st.Push(0f);
+			Rhythm(st, 0f, away, now);
 			st.Busy = 0;
 			st.AwayUse = 0;
 			if (monitorRecent && st.PeakBeforeMonitor >= 15f && !HasWindow(st, key.Item1, windowedExes, front) && MayHide(st, key.Item1) && Alive(key.Item1, key.Item2))
@@ -346,11 +416,11 @@ public sealed class GpuGuard
 			return;
 		}
 		bool minerName = IsMinerName(st.Exe) || IsMinerName(p.Exe);
-		var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted);
+		var (score, reasons) = Judge(p, st, hasWindow, minerName, gameStarted, _watchingSince);
 		string level = score >= 60 ? "Suspicious" : score >= 35 ? "Watch" : "";
 		// behaviour needs three samples in a row; what a program is (its name, pool, disguise) counts at once
-		bool sustained = st.Busy >= 3 || st.HidFromMonitor;
-		bool byIdentity = minerName || PoolWord(st.CommandLine) != null || Disguised(st.Exe, st);
+		bool sustained = st.Busy >= 3 || st.HidFromMonitor || st.StopsWhenYouReturn >= 3;
+		bool byIdentity = minerName || PoolWord(st.CommandLine) != null || Disguised(st.Exe, st) || st.MinerFile.Length > 0 || st.ConfigPool.Length > 0;
 		if (level.Length == 0 || !(sustained || byIdentity))
 		{
 			return;
@@ -384,7 +454,31 @@ public sealed class GpuGuard
 
 	private static bool IsMinerName(string exe) => exe.Length > 0 && (Miners.Contains(exe) || exe.Contains("xmrig", StringComparison.OrdinalIgnoreCase));
 
-	private static string? PoolWord(string commandLine) => commandLine.Length == 0 ? null : PoolWords.FirstOrDefault((string w) => commandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
+	/// <summary>A Monero wallet address (95 characters starting with 4 or 8), the usual payload of a hidden miner.</summary>
+	private static readonly System.Text.RegularExpressions.Regex Wallet = new(@"(?<![1-9A-HJ-NP-Za-km-z])[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}(?![1-9A-HJ-NP-Za-km-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+	/// <summary>A pool given in short form, "-o host:3333", with a port mining pools use.</summary>
+	private static readonly System.Text.RegularExpressions.Regex ShortPool = new(@"(?:^|\s)(?:-o|--url)[\s=]+\S+:(3333|4444|5555|7777|14444|14433|10128|10343|20128|45700)\b", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+	/// <summary>Why the command line looks like a miner's (a pool word, a pool port, a wallet), or null.</summary>
+	private static string? PoolWord(string commandLine)
+	{
+		if (commandLine.Length == 0)
+		{
+			return null;
+		}
+		string? word = PoolWords.FirstOrDefault((string w) => commandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
+		if (word != null)
+		{
+			return $"\"{word}\"";
+		}
+		var port = ShortPool.Match(commandLine);
+		if (port.Success)
+		{
+			return $"a pool on port {port.Groups[1].Value}";
+		}
+		return Wallet.IsMatch(commandLine) ? "a Monero wallet address" : null;
+	}
 
 	/// <summary>The findings and the per-app levels the screens read, rebuilt once per sample instead of on every frame.</summary>
 	private void Publish()
@@ -421,6 +515,7 @@ public sealed class GpuGuard
 		_procs.Clear();
 		_monitorWasOpen = false;
 		_monitorOpenedAt = DateTime.MinValue;
+		_watchingSince = DateTime.MaxValue;
 	}
 
 	/// <summary>
@@ -500,7 +595,7 @@ public sealed class GpuGuard
 	}
 
 	/// <summary>The score and the reasons, in plain words.</summary>
-	private static (int Score, List<string> Reasons) Judge(GpuProc p, Proc st, bool hasWindow, bool minerName, DateTime? gameStarted)
+	private static (int Score, List<string> Reasons) Judge(GpuProc p, Proc st, bool hasWindow, bool minerName, DateTime? gameStarted, DateTime watchingSince)
 	{
 		int score = 0;
 		var why = new List<string>();
@@ -520,7 +615,15 @@ public sealed class GpuGuard
 		string? pool = PoolWord(st.CommandLine);
 		if (pool != null)
 		{
-			Add(80, $"its command line points at a mining pool (\"{pool}\")");
+			Add(80, $"its command line points at a mining pool ({pool})");
+		}
+		if (st.MinerFile.Length > 0 && !minerName)
+		{
+			Add(80, $"the file is {st.MinerFile}, renamed to {st.Exe}.exe");
+		}
+		if (st.ConfigPool.Length > 0 && pool == null)
+		{
+			Add(60, $"the config file beside it points at {st.ConfigPool}");
 		}
 		if (Disguised(st.Exe, st))
 		{
@@ -541,6 +644,26 @@ public sealed class GpuGuard
 		if (!hasWindow && p.Vram >= 1f)
 		{
 			Add(15, $"it holds {p.Vram:0.0} GB of graphics memory with no window");
+		}
+		// timing signs count only for programs nothing vouches for: a screensaver or an app that pauses on focus loss is
+		// signed and installed in a normal place
+		bool vouchedFile = st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 || st.InWindows && !Disguised(st.Exe, st);
+		bool screensaver = st.Path.EndsWith(".scr", StringComparison.OrdinalIgnoreCase);
+		if (!vouchedFile && !screensaver && st.StopsWhenYouReturn >= 3)
+		{
+			Add(50, $"it stops the moment you touch the PC and starts again when you leave (seen {st.StopsWhenYouReturn} times)");
+		}
+		if (!vouchedFile && st.ResumedAfterMonitor)
+		{
+			Add(20, "it came back right after Task Manager closed");
+		}
+		if (!vouchedFile && !hasWindow && gameStarted.HasValue && watchingSince < gameStarted.Value && st.Started != default && (st.Started - gameStarted.Value).TotalSeconds < -120.0)
+		{
+			double woke = (st.TrackedAt - gameStarted.Value).TotalSeconds;
+			if (woke >= 0.0 && woke <= 180.0 && (p.Compute >= 10f || p.Gpu >= 10f))
+			{
+				Add(20, $"it sat idle, then started working the card {woke:0} s after your game started");
+			}
 		}
 		if (st.WorkedWhileAway)
 		{
@@ -570,7 +693,7 @@ public sealed class GpuGuard
 		// a signed program in a normal place, or Windows' own (in its folder, under its own name), is most likely what it
 		// says; not when it carries a miner's name or a pool, or hid from Task Manager
 		bool vouched = st.Signed == true && !st.InWindows && OddFolder(st.Path).Length == 0 || st.InWindows && !Disguised(st.Exe, st);
-		if (vouched && score > 0 && pool == null && !minerName && !st.HidFromMonitor)
+		if (vouched && score > 0 && pool == null && !minerName && !st.HidFromMonitor && st.MinerFile.Length == 0 && st.ConfigPool.Length == 0)
 		{
 			score -= 20;
 		}
@@ -662,7 +785,95 @@ public sealed class GpuGuard
 			}
 			st.Signed = signed;
 		}
+		if (st.Path.Length > 0 && !st.InWindows)
+		{
+			(st.MinerFile, st.ConfigPool) = Identity(st.Path, st.CommandLine);
+		}
 		return st;
+	}
+
+	private readonly Dictionary<string, (DateTime Written, string Miner, string Pool)> _identity = new Dictionary<string, (DateTime, string, string)>(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>Words a miner's own version resource carries, whatever the file has been renamed to.</summary>
+	private static readonly string[] MinerProducts =
+	{
+		"xmrig", "xmr-stak", "t-rex", "nbminer", "lolminer", "gminer", "phoenixminer", "ethminer", "nanominer", "teamredminer", "bzminer",
+		"srbminer", "nicehash", "excavator", "wildrig", "ccminer", "cpuminer", "kawpowminer", "onezerominer", "cryptodredge", "z-enemy", "rigel miner"
+	};
+
+	/// <summary>
+	/// What a program file really is: a miner's name in its version resource (a renamed XMRig still says XMRig), and a
+	/// mining pool in the config file beside it (config.json, or the one --config names). Read once per file version.
+	/// </summary>
+	private (string Miner, string Pool) Identity(string path, string commandLine)
+	{
+		DateTime written = default;
+		try
+		{
+			written = File.GetLastWriteTimeUtc(path);
+		}
+		catch
+		{
+		}
+		if (_identity.TryGetValue(path, out var known) && known.Written == written)
+		{
+			return (known.Miner, known.Pool);
+		}
+		string miner = "", pool = "";
+		try
+		{
+			FileVersionInfo v = FileVersionInfo.GetVersionInfo(path);
+			foreach (string? field in new[] { v.OriginalFilename, v.InternalName, v.ProductName, v.FileDescription, v.CompanyName })
+			{
+				string f = (field ?? "").ToLowerInvariant();
+				string? hit = MinerProducts.FirstOrDefault((string m) => f.Contains(m, StringComparison.Ordinal));
+				if (hit != null)
+				{
+					string product = (v.ProductName ?? v.FileDescription ?? hit).Trim();
+					miner = (product.Length is > 0 and <= 40 ? product : hit) + (string.IsNullOrWhiteSpace(v.ProductVersion) ? "" : " " + v.ProductVersion!.Trim());
+					break;
+				}
+			}
+		}
+		catch
+		{
+		}
+		try
+		{
+			string dir = System.IO.Path.GetDirectoryName(path) ?? "";
+			var configs = new List<string> { System.IO.Path.Combine(dir, "config.json") };
+			var named = System.Text.RegularExpressions.Regex.Match(commandLine, @"(?:--config[= ]|\s-c\s+)""?([^""\s]+\.json)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+			if (named.Success)
+			{
+				string c = named.Groups[1].Value;
+				configs.Insert(0, System.IO.Path.IsPathRooted(c) ? c : System.IO.Path.Combine(dir, c));
+			}
+			foreach (string c in configs)
+			{
+				var fi = new FileInfo(c);
+				if (!fi.Exists || fi.Length > 65536)
+				{
+					continue;
+				}
+				string text = File.ReadAllText(c);
+				if (!text.Contains("\"pools\"", StringComparison.OrdinalIgnoreCase) && !text.Contains("stratum", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				var url = System.Text.RegularExpressions.Regex.Match(text, @"""url""\s*:\s*""([^""]{3,120})""");
+				pool = url.Success ? url.Groups[1].Value : "a mining pool";
+				break;
+			}
+		}
+		catch
+		{
+		}
+		if (_identity.Count > 500)
+		{
+			_identity.Clear();
+		}
+		_identity[path] = (written, miner, pool);
+		return (miner, pool);
 	}
 
 	/// <summary>The process's command line, through NtQueryInformationProcess (ProcessCommandLineInformation, Windows 8.1+).</summary>
