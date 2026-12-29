@@ -226,6 +226,15 @@ public sealed class MainForm : Form
 		}
 	}
 
+	protected override void OnResize(EventArgs e)
+	{
+		base.OnResize(e);
+		if (base.WindowState == FormWindowState.Minimized)
+		{
+			_current?.Hidden();
+		}
+	}
+
 	protected override void OnShown(EventArgs e)
 	{
 		base.OnShown(e);
@@ -259,6 +268,7 @@ public sealed class MainForm : Form
 		if (_current != null)
 		{
 			_current.Visible = false;
+			_current.Hidden();
 		}
 		_current = value;
 		value.Refresh0();
@@ -309,6 +319,7 @@ public sealed class MainForm : Form
 	private void HideToTray()
 	{
 		Hide();
+		_current?.Hidden();
 		_tray.ShowBalloonTip(1500, "LumaLi", "Still running. Your screens, lights and fans keep going.", ToolTipIcon.None);
 	}
 

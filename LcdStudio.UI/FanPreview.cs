@@ -35,6 +35,11 @@ public sealed class FanPreview : Control
 		_faces.Forget(path);
 	}
 
+	public void ForgetPictures()
+	{
+		_faces.ForgetAll();
+	}
+
 	public void Tick()
 	{
 		if (!base.Visible)
@@ -44,6 +49,7 @@ public sealed class FanPreview : Control
 		OutputStatus output = Output;
 		if (output != null && output.Running && output.Preview != null)
 		{
+			_faces.ForgetAll();
 			Invalidate();
 		}
 		else if (!((DateTime.UtcNow - _last).TotalMilliseconds < 120.0) && Fan != null)

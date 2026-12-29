@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 using LcdStudio.Core;
@@ -81,6 +82,32 @@ public abstract class Page : Panel
 
 	public virtual void Refresh0()
 	{
+	}
+
+	public void Hidden()
+	{
+		var controls = new Stack<Control>();
+		controls.Push(this);
+		while (controls.TryPop(out Control? control))
+		{
+			switch (control)
+			{
+			case ScreenPreview screen:
+				screen.ForgetPictures();
+				break;
+			case LayoutCanvas canvas:
+				canvas.ForgetPictures();
+				break;
+			case FanPreview fan:
+				fan.ForgetPictures();
+				break;
+			}
+
+			foreach (Control child in control.Controls)
+			{
+				controls.Push(child);
+			}
+		}
 	}
 
 	public virtual void DevicesChanged()
