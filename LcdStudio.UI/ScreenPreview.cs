@@ -95,6 +95,11 @@ public sealed class ScreenPreview : Control
 		}
 	}
 
+	public void ForgetPictures()
+	{
+		_renderer.ForgetUnused(null);
+	}
+
 	protected override void Dispose(bool disposing)
 	{
 		if (disposing)

@@ -74,6 +74,14 @@ internal static class SelfTest
 		{
 			Check("model", ok: false, ex4.ToString());
 		}
+		try
+		{
+			VideoMemory(text);
+		}
+		catch (Exception ex5)
+		{
+			Check("video memory", ok: false, ex5.ToString());
+		}
 		StringBuilder report = Report;
 		StringBuilder.AppendInterpolatedStringHandler handler = new StringBuilder.AppendInterpolatedStringHandler(17, 2, report);
 		handler.AppendLiteral("\n");
@@ -478,6 +486,78 @@ internal static class SelfTest
 					Check($"Effect {text} with {num} fans fits", ok: false, num3.ToString());
 				}
 			}
+		}
+	}
+
+	private static void VideoMemory(string dir)
+	{
+		const int Frames = 32, FrameBytes = 1 << 20;
+		string clip = Path.Combine(dir, $"{Guid.NewGuid():N}.mp4");
+		using var picture = new Bitmap(192, 48);
+		var frames = new List<byte[]>();
+		foreach (Color colour in new[] { Color.Black, Color.White })
+		{
+			using (Graphics g = Graphics.FromImage(picture))
+			{
+				g.Clear(colour);
+			}
+
+			byte[] frame = Imaging.Jpeg(picture, 85);
+			Array.Resize(ref frame, FrameBytes);
+			frames.Add(frame);
+		}
+
+		try
+		{
+			File.WriteAllBytes(clip, Array.Empty<byte>());
+			using (var w = new BinaryWriter(File.Create(VideoClip.CachePath(clip))))
+			{
+				w.Write(0x46564C4C);
+				w.Write(30.0);
+				w.Write(picture.Width);
+				w.Write(picture.Height);
+				w.Write(Frames);
+				for (int i = 0; i < Frames; i++)
+				{
+					w.Write(FrameBytes);
+					w.Write(frames[i % 2]);
+				}
+			}
+
+			using var sensors = new Sensors();
+			using var first = new ScreenRenderer(sensors);
+			using var second = new ScreenRenderer(sensors);
+			var video = new ScreenLayout { Background = "image", Image = clip };
+			var still = new ScreenLayout { Background = "solid" };
+
+			first.Render(still, 0.0).Dispose();
+			second.Render(still, 0.0).Dispose();
+			long before = GC.GetTotalMemory(forceFullCollection: true);
+
+			first.Render(video, 0.0).Dispose();
+			second.Render(video, 0.0).Dispose();
+			long both = GC.GetTotalMemory(forceFullCollection: true) - before;
+
+			first.Render(still, 0.0).Dispose();
+			long one = GC.GetTotalMemory(forceFullCollection: true) - before;
+			float brightness;
+			using (Bitmap next = second.Render(video, 0.05))
+			{
+				brightness = next.GetPixel(next.Width / 2, next.Height / 2).GetBrightness();
+			}
+
+			second.Render(still, 0.0).Dispose();
+			long none = GC.GetTotalMemory(forceFullCollection: true) - before;
+
+			const long Clip = (long)Frames * FrameBytes;
+			Check("Two layouts showing a video share one copy of its frames", both >= Clip && both < 2 * Clip, $"{both >> 20} MB");
+			Check("A video keeps playing in one place after another lets it go", one >= Clip && brightness > 0.9f, $"{one >> 20} MB, brightness {brightness:0.0}");
+			Check("A video's frames are let go once nothing shows it", none < FrameBytes, $"{none >> 20} MB");
+		}
+		finally
+		{
+			VideoClip.Forget(clip);
+			File.Delete(clip);
 		}
 	}
 

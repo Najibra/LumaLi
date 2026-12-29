@@ -654,6 +654,11 @@ public sealed class LayoutCanvas : Control
 		base.OnLostFocus(e);
 	}
 
+	public void ForgetPictures()
+	{
+		_renderer.ForgetUnused(null);
+	}
+
 	protected override void Dispose(bool disposing)
 	{
 		if (disposing)

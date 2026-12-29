@@ -1056,6 +1056,7 @@ public sealed class Engine : IDisposable
 				if (!Settings.ScreenOn)
 				{
 					Drain();
+					screenRenderer.ForgetUnused(null);
 					status.Running = false;
 					status.State = "off";
 					status.Fps = 0.0;
@@ -1236,6 +1237,12 @@ public sealed class Engine : IDisposable
 					Log.Write("screen: " + ex.Message);
 					lcdLink?.Dispose();
 					lcdLink = null;
+					ScreenLayout wanted;
+					lock (Settings)
+					{
+						wanted = (extraSerial == null ? ShownLayout : LayoutForScreen(extraSerial)).Clone();
+					}
+					screenRenderer.ForgetUnused(wanted);
 					Notify();
 					Wait(ct, num);
 					num = Math.Min(num * 2, 10000);
@@ -1409,6 +1416,7 @@ public sealed class Engine : IDisposable
 				}
 				if (!Settings.FanScreensOn || !fanScreen.Enabled)
 				{
+					faces.ForgetAll();
 					status.Running = false;
 					status.State = "off";
 					status.Fps = 0.0;

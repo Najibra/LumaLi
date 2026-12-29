@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace LcdStudio;
 
@@ -13,7 +14,7 @@ public static class Imaging
 {
 	private static readonly ImageCodecInfo JpegCodec = ImageCodecInfo.GetImageEncoders().First((ImageCodecInfo c) => c.FormatID == ImageFormat.Jpeg.Guid);
 
-	private static readonly Dictionary<Image, (int[] Delays, int Total)> GifTimes = new Dictionary<Image, (int[], int)>();
+	private static readonly ConditionalWeakTable<Image, Tuple<int[], int>> GifTimes = new ConditionalWeakTable<Image, Tuple<int[], int>>();
 
 	public static byte[] Jpeg(Bitmap bmp, int quality)
 	{
@@ -219,7 +220,7 @@ public static class Imaging
 		{
 			return;
 		}
-		(int[], int) value;
+		Tuple<int[], int>? value;
 		lock (GifTimes)
 		{
 			if (!GifTimes.TryGetValue(img, out value))
@@ -237,8 +238,8 @@ public static class Imaging
 				{
 					Array.Fill(array, 100);
 				}
-				value = (array, array.Sum());
-				GifTimes[img] = value;
+				value = Tuple.Create(array, array.Sum());
+				GifTimes.Add(img, value);
 			}
 		}
 		int num = (int)(t * 1000.0 % (double)value.Item2);

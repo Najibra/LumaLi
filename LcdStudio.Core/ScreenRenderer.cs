@@ -113,6 +113,7 @@ public sealed partial class ScreenRenderer : IDisposable
 			layout = layout.Clone();
 			layout.Background = "gradient";
 		}
+		ForgetUnused(layout);
 		Bitmap bitmap = new Bitmap(_w, _h, PixelFormat.Format32bppArgb);
 		using Graphics graphics = Graphics.FromImage(bitmap);
 		Setup(graphics);
@@ -1882,6 +1883,40 @@ public sealed partial class ScreenRenderer : IDisposable
 		if (path != null && _images.Remove(path, out Image value))
 		{
 			value?.Dispose();
+		}
+	}
+
+	public void ForgetUnused(ScreenLayout? shown)
+	{
+		bool Shows(string path)
+		{
+			return shown != null && ((shown.Background == "image" && shown.Image == path) || shown.Widgets.Any(w => w.Visible && w.Image == path));
+		}
+
+		bool videoFreed = false;
+		foreach (string path in _images.Keys.Where(p => !Shows(p)).ToList())
+		{
+			Forget(path);
+			videoFreed |= VideoClip.IsVideo(path);
+		}
+
+		foreach (string folder in _panelVideos.Keys.Where(p => !Shows(p)).ToList())
+		{
+			_panelVideos[folder].Dispose();
+			_panelVideos.Remove(folder);
+			videoFreed = true;
+		}
+
+		if (_video != null && shown?.Background != "video")
+		{
+			_video.Dispose();
+			_video = null;
+			videoFreed = true;
+		}
+
+		if (videoFreed)
+		{
+			GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 		}
 	}
 

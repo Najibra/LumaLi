@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -39,7 +40,11 @@ public static class VideoClip
 		public int Shown = -1;
 	}
 
-	private static readonly Dictionary<string, Frames> Shared = new Dictionary<string, Frames>(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, WeakReference<Frames>> Shared = new Dictionary<string, WeakReference<Frames>>(StringComparer.OrdinalIgnoreCase);
+
+	private static readonly Dictionary<string, Frames> Unsaved = new Dictionary<string, Frames>(StringComparer.OrdinalIgnoreCase);
+
+	private static readonly ConcurrentDictionary<string, object> Loading = new ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
 	private static readonly ConditionalWeakTable<Image, Playing> Clips = new ConditionalWeakTable<Image, Playing>();
 
@@ -85,6 +90,7 @@ public static class VideoClip
 		lock (Shared)
 		{
 			Shared.Remove(path);
+			Unsaved.Remove(path);
 		}
 		try
 		{
@@ -131,23 +137,26 @@ public static class VideoClip
 		{
 			return null;
 		}
-		lock (Shared)
+		lock (Loading.GetOrAdd(path, _ => new object()))
 		{
-			if (Shared.TryGetValue(path, out Frames? have))
+			lock (Shared)
 			{
-				return have;
+				if (Shared.TryGetValue(path, out WeakReference<Frames>? shared) && shared.TryGetTarget(out Frames? have))
+				{
+					return have;
+				}
 			}
+			Frames? frames = ReadCache(path) ?? Decode(path);
+			if (frames == null)
+			{
+				return null;
+			}
+			lock (Shared)
+			{
+				Shared[path] = new WeakReference<Frames>(frames);
+			}
+			return frames;
 		}
-		Frames? frames = ReadCache(path) ?? Decode(path);
-		if (frames == null)
-		{
-			return null;
-		}
-		lock (Shared)
-		{
-			Shared[path] = frames;
-		}
-		return frames;
 	}
 
 	// ---- the frame cache: "LLVF", fps, width, height, count, then each JPEG with its length ----
@@ -199,10 +208,15 @@ public static class VideoClip
 					w.Write(j);
 				}
 			}
+			File.SetLastWriteTimeUtc(tmp, File.GetLastWriteTimeUtc(path));
 			File.Move(tmp, CachePath(path), overwrite: true);
 		}
 		catch (Exception ex)
 		{
+			lock (Shared)
+			{
+				Unsaved[path] = f;
+			}
 			Log.Write("video cache not written: " + ex.Message);
 		}
 	}

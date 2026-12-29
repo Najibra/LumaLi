@@ -203,6 +203,14 @@ public sealed partial class Faces : IDisposable
 		}
 	}
 
+	public void ForgetAll()
+	{
+		foreach (string path in _images.Keys.ToList())
+		{
+			Forget(path);
+		}
+	}
+
 	public static bool IsAnimated(FanScreen f)
 	{
 		switch (f.Face)
@@ -312,11 +320,8 @@ public sealed partial class Faces : IDisposable
 		string? background = fan.ActiveBackground(FanScreen.Now);
 		if (background != _shownBackground)
 		{
-			// a playlist moved on: the one before is let go, so only the showing one is held
-			if (_shownBackground != null && fan.HasPlaylist)
-			{
-				Forget(_shownBackground);
-			}
+			// the background moved on: the one before is let go, so only the showing one is held
+			Forget(_shownBackground);
 			_shownBackground = background;
 		}
 		Image image = GetImage(background);
