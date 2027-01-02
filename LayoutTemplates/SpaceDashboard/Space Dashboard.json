@@ -1,0 +1,61 @@
+{
+  "Name": "Space Dashboard",
+  "Description": "Live ISS position, speed and altitude, the people currently in space, and NASA's near-Earth asteroids for today. Built from standard widgets and fed by the external.space.* values that Test-LumaLiSpaceDashboard.ps1 pulls from open APIs. Keep starfield.png and iss.png next to this file.",
+  "Background": "image",
+  "Image": "starfield.png",
+  "ImageOpacity": 1,
+  "Color1": "#02030a",
+  "Color2": "#0a1a3c",
+  "Accent": "#5fd0ff",
+  "Widgets": [
+    { "Kind": "Image", "X": 0, "Y": 0, "W": 1920, "H": 480, "Image": "shooting-stars.json" },
+    { "Kind": "Text", "X": 44, "Y": 24, "W": 540, "H": 26, "Text": "INTERNATIONAL SPACE STATION", "Size": 16, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Text", "X": 44, "Y": 60, "W": 200, "H": 22, "Text": "ALTITUDE", "Size": 14, "Color": "#5fd0ff", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 44, "Y": 80, "W": 540, "H": 100, "Sensor": "external.space.iss.alt", "Text": "", "Min": 300, "Max": 450, "Size": 84, "Color": "#ffffff", "Format": "0.0", "Align": "left", "Glow": true },
+    { "Kind": "Text", "X": 44, "Y": 198, "W": 200, "H": 22, "Text": "SPEED", "Size": 14, "Color": "#5fd0ff", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 44, "Y": 218, "W": 540, "H": 80, "Sensor": "external.space.iss.speed", "Text": "", "Min": 0, "Max": 30000, "Size": 60, "Color": "#ffffff", "Format": "0", "Align": "left" },
+
+    { "Kind": "Panel", "X": 44, "Y": 322, "W": 260, "H": 100, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#335fd0ff", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 60, "Y": 332, "W": 230, "H": 22, "Text": "LATITUDE", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 60, "Y": 358, "W": 230, "H": 56, "Sensor": "external.space.iss.lat", "Text": "", "Min": -52, "Max": 52, "Size": 38, "Color": "#ffffff", "Format": "0.00", "Align": "left" },
+    { "Kind": "Panel", "X": 324, "Y": 322, "W": 260, "H": 100, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#335fd0ff", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 340, "Y": 332, "W": 230, "H": 22, "Text": "LONGITUDE", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 340, "Y": 358, "W": 230, "H": 56, "Sensor": "external.space.iss.lon", "Text": "", "Min": -180, "Max": 180, "Size": 38, "Color": "#ffffff", "Format": "0.00", "Align": "left" },
+
+    { "Kind": "Text", "X": 44, "Y": 436, "W": 540, "H": 26, "Text": "Data link: {external.space.status}   Updated {external.space.updated}", "Size": 15, "Color": "#6f82b8", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 665, "Y": 150, "W": 580, "H": 34, "Text": "PICK YOUR IMAGES", "Size": 24, "Color": "#ffb02e", "Align": "center", "Bold": true },
+    { "Kind": "Text", "X": 665, "Y": 190, "W": 580, "H": 28, "Text": "Select iss.png on this image widget,", "Size": 18, "Color": "#ffb02e", "Align": "center", "Bold": false },
+    { "Kind": "Text", "X": 665, "Y": 220, "W": 580, "H": 28, "Text": "starfield.png as the layout background", "Size": 18, "Color": "#ffb02e", "Align": "center", "Bold": false },
+    { "Kind": "Text", "X": 665, "Y": 250, "W": 580, "H": 28, "Text": "and shooting-stars.json on the full-screen image widget", "Size": 18, "Color": "#ffb02e", "Align": "center", "Bold": false },
+    { "Kind": "Text", "X": 665, "Y": 284, "W": 580, "H": 28, "Text": "(delete these texts when done)", "Size": 16, "Color": "#8fa3d9", "Align": "center", "Bold": false },
+    { "Kind": "Image", "X": 625, "Y": 30, "W": 660, "H": 421, "Image": "iss.png", "Float": true },
+    { "Kind": "Text", "X": 625, "Y": 440, "W": 660, "H": 30, "Text": "{external.space.iss.visibility}", "Size": 22, "Color": "#5fd0ff", "Align": "center", "Bold": true },
+    { "Kind": "Panel", "X": 1310, "Y": 30, "W": 570, "H": 420, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#33ffb02e", "Thickness": 1.5, "Radius": 26 },
+    { "Kind": "Text", "X": 1334, "Y": 42, "W": 520, "H": 24, "Text": "NEAR-EARTH ASTEROIDS TODAY (NASA)", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 1334, "Y": 76, "W": 160, "H": 22, "Text": "OBJECTS", "Size": 14, "Color": "#ffb02e", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 1334, "Y": 96, "W": 160, "H": 90, "Sensor": "external.space.neo.count", "Text": "", "Min": 0, "Max": 30, "Size": 72, "Color": "#ffffff", "Format": "0", "Align": "left" },
+    { "Kind": "Text", "X": 1514, "Y": 76, "W": 160, "H": 22, "Text": "HAZARDOUS", "Size": 14, "Color": "#ffb02e", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 1514, "Y": 96, "W": 160, "H": 90, "Sensor": "external.space.neo.hazard", "Text": "", "Min": 0, "Max": 10, "Size": 72, "Color": "#ffffff", "Format": "0", "Align": "left", "WarnAt": 1, "WarnColor": "#ffb02e" },
+    { "Kind": "Value", "X": 1514, "Y": 96, "W": 160, "H": 90, "Sensor": "external.space.neo.hazard", "Text": "", "Min": 0, "Max": 10, "Size": 72, "Color": "#00ffffff", "Format": "0", "Align": "left", "WarnAt": 4, "WarnColor": "#ff4848" },
+    { "Kind": "Text", "X": 1694, "Y": 76, "W": 170, "H": 22, "Text": "CREW IN SPACE", "Size": 14, "Color": "#5fd0ff", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 1694, "Y": 96, "W": 170, "H": 90, "Sensor": "external.space.crew.count", "Text": "", "Min": 0, "Max": 20, "Size": 72, "Color": "#5fd0ff", "Format": "0", "Align": "left", "Glow": true },
+
+    { "Kind": "Text", "X": 1334, "Y": 200, "W": 170, "H": 22, "Text": "CLOSEST PASS", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1334, "Y": 222, "W": 170, "H": 50, "Sensor": "external.space.neo.closest", "Text": "", "Min": 0, "Max": 75, "Size": 30, "Color": "#ffffff", "Format": "0.0", "Align": "left" },
+    { "Kind": "Text", "X": 1514, "Y": 200, "W": 170, "H": 22, "Text": "LARGEST", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1514, "Y": 222, "W": 170, "H": 50, "Sensor": "external.space.neo.largest", "Text": "", "Min": 0, "Max": 1500, "Size": 30, "Color": "#ffffff", "Format": "0", "Align": "left" },
+    { "Kind": "Text", "X": 1694, "Y": 200, "W": 170, "H": 22, "Text": "FASTEST", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1694, "Y": 222, "W": 170, "H": 50, "Sensor": "external.space.neo.fastest", "Text": "", "Min": 0, "Max": 100000, "Size": 30, "Color": "#ffffff", "Format": "0", "Align": "left" },
+    { "Kind": "Text", "X": 1334, "Y": 270, "W": 520, "H": 24, "Text": "Closest: {external.space.neo.nextname}", "Size": 16, "Color": "#ffb02e", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 1334, "Y": 308, "W": 520, "H": 20, "Text": "HAZARD LEVEL", "Size": 13, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Bar", "X": 1334, "Y": 330, "W": 520, "H": 16, "Sensor": "external.space.neo.hazard", "Min": 0, "Max": 10, "Color": "#ffb02e", "Color2": "#ff4848", "Track": "#22ffffff", "Radius": 8 },
+
+    { "Kind": "Text", "X": 1334, "Y": 362, "W": 520, "H": 20, "Text": "CREW ABOARD", "Size": 13, "Color": "#5fd0ff", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 1334, "Y": 382, "W": 520, "H": 22, "Text": "{external.space.crew.row1}", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Text", "X": 1334, "Y": 404, "W": 520, "H": 22, "Text": "{external.space.crew.row2}", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Text", "X": 1334, "Y": 426, "W": 520, "H": 22, "Text": "{external.space.crew.row3}", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false }
+  ]
+}

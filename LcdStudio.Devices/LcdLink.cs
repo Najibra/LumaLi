@@ -30,13 +30,14 @@ public sealed class LcdLink : IFanLink
 	public bool IsScreen => Info.Kind == DeviceKind.Screen;
 
 	/// <summary>Speaks the 8.8" screen's protocol (a 512-byte header before the picture, an answer to each): the screen and the Flex LCDs.</summary>
-	public bool IsSlv3 => Info.Kind == DeviceKind.Screen || Info.Kind == DeviceKind.FlexLcd || Info.Kind == DeviceKind.CaseLcd;
+	public bool IsSlv3 => Info.Kind == DeviceKind.Screen || Info.Kind == DeviceKind.VM092LCD || Info.Kind == DeviceKind.FlexLcd || Info.Kind == DeviceKind.CaseLcd;
 
 	/// <summary>The panel's own size in pixels, as it takes a frame (upright).</summary>
 	public static Size PanelSize(DeviceKind kind) => kind switch
 	{
 		DeviceKind.CaseLcd => new Size(720, 1472),
 		DeviceKind.Screen => new Size(480, 1920),
+		DeviceKind.VM092LCD => new Size(462, 1920),
 		_ => new Size(400, 400)
 	};
 
@@ -82,6 +83,29 @@ public sealed class LcdLink : IFanLink
 				SendPayload(102, data, 2000);
 			}
 			using Bitmap bitmap = new Bitmap(480, 1920);
+			using (Graphics graphics = Graphics.FromImage(bitmap))
+			{
+				graphics.Clear(Color.Black);
+			}
+			SendPayload(101, Imaging.Jpeg(bitmap, 80), 2000);
+		}
+		else if (Info.Kind == DeviceKind.VM092LCD)
+		{
+			Command(123, 2000);
+			Thread.Sleep(150);
+			byte[] r = Command(10, 2000);
+			Firmware = ParseVersion(r);
+			Command(15, 2000, 120);
+			Command(17, 2000);
+			DateTime now = DateTime.Now;
+			Command(51, 2000, (byte)(now.Year >> 8), (byte)now.Year, (byte)now.Month, (byte)now.Day, (byte)now.Hour, (byte)now.Minute, (byte)now.Second, 2);
+			Command(52, 2000, default(byte));
+			using (Bitmap bmp = new Bitmap(462, 1920, PixelFormat.Format32bppArgb))
+			{
+				byte[] data = Imaging.Png(bmp);
+				SendPayload(102, data, 2000);
+			}
+			using Bitmap bitmap = new Bitmap(462, 1920);
 			using (Graphics graphics = Graphics.FromImage(bitmap))
 			{
 				graphics.Clear(Color.Black);
@@ -269,7 +293,7 @@ public sealed class LcdLink : IFanLink
 	{
 		try
 		{
-			if ((IsScreen || Info.Kind == DeviceKind.CaseLcd) && _initialized)
+			if ((IsScreen || Info.Kind == DeviceKind.VM092LCD || Info.Kind == DeviceKind.CaseLcd) && _initialized)
 			{
 				Command(123, 500);
 			}

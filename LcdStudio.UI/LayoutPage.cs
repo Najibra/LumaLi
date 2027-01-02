@@ -170,10 +170,43 @@ public sealed class LayoutPage : Page
 		_bgCard = AddCard("Background", 262);
 		_layoutCard = AddCard("Layout", 254);
 		BuildWidgetProps(null);
+
+		// Listen for newly registered external sensors
+		E.Sensors.ExternalSensorsChanged += OnExternalSensorsChanged;
+
 		Body.SizeChanged += delegate
 		{
 			SizeCanvas();
 		};
+
+	}
+
+	private void OnExternalSensorsChanged()
+	{
+		if (IsDisposed || !IsHandleCreated) return;
+		try
+		{
+			BeginInvoke((Action)(() =>
+			{
+				if (!IsDisposed)
+				{
+					BuildWidgetProps(_canvas.Selected);
+				}
+			}));
+		}
+		catch (InvalidOperationException)
+		{
+			// The UI may be closing.
+		}
+	}
+
+	protected override void Dispose(bool disposing)
+	{
+		if (disposing)
+		{
+			E.Sensors.ExternalSensorsChanged -= OnExternalSensorsChanged;
+		}
+		base.Dispose(disposing);
 	}
 
 	/// <summary>The editor is a wide strip for a wide layout, and tall enough to work on a vertical one upright.</summary>
@@ -487,7 +520,24 @@ public sealed class LayoutPage : Page
 				});
 			};
 			formGrid.Add((w.Kind == WidgetKind.Panel) ? "Title" : "Text", text);
-			Select insert = new Select(new string[1] { "Insert reading…" }.Concat(Sensors.Catalog.Select((SensorDef d) => d.Key)).Concat(new string[8] { "time", "date", "cpu.name", "gpu.name", "uptime", "group1.rpm", "group2.rpm", "group3.rpm" }), "Insert reading…")
+			//Select insert = new Select(new string[1] { "Insert reading…" }.Concat(Sensors.Catalog.Select((SensorDef d) => d.Key)).Concat(new string[8] { "time", "date", "cpu.name", "gpu.name", "uptime", "group1.rpm", "group2.rpm", "group3.rpm" }), "Insert reading…")
+			Select insert = new Select(
+	new string[] { "Insert reading…" }
+		.Concat(Sensors.Catalog.Select(d => d.Key))
+		.Concat(Sensors.GetExternalDefinitions().Select(d => d.Key))
+		.Concat(new string[]
+		{
+			"time",
+			"date",
+			"cpu.name",
+			"gpu.name",
+			"uptime",
+			"group1.rpm",
+			"group2.rpm",
+			"group3.rpm"
+		}),
+	"Insert reading…")
+
 			{
 				Width = Theme.S(280f)
 			};
@@ -497,11 +547,7 @@ public sealed class LayoutPage : Page
 				object obj;
 				if (!(j == "Insert reading…"))
 				{
-					obj = Sensors.Catalog.FirstOrDefault((SensorDef d) => d.Key == j)?.Label;
-					if (obj == null)
-					{
-						return j;
-					}
+					obj = Sensors.Def(j).Label;
 				}
 				else
 				{
@@ -981,7 +1027,7 @@ public sealed class LayoutPage : Page
 	private static Select SensorSelect(string current, Action<string> apply)
 	{
 		Action<string> apply2 = apply;
-		Select s = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key).Append("time"), current)
+		Select s = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key).Concat(Sensors.GetExternalNumericDefinitions().Select((SensorDef d) => d.Key)).Append("time"), current)
 		{
 			Width = Theme.S(280f),
 			Display = (string k) => (!(k == "time")) ? (Sensors.Def(k).Label + " (" + Sensors.Def(k).Unit + ")") : "Time"

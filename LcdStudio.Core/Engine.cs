@@ -59,6 +59,8 @@ public sealed class Engine : IDisposable
 
 
 	public Sensors Sensors { get; } = new Sensors();
+	private CancellationTokenSource? _externalSensorCts;
+	private Task? _externalSensorTask;
 
 
 	public List<UsbDeviceInfo> Devices { get; private set; } = new List<UsbDeviceInfo>();
@@ -70,6 +72,11 @@ public sealed class Engine : IDisposable
 		Kind = DeviceKind.Screen
 	};
 
+	public OutputStatus VM092LCD { get; } = new OutputStatus
+	{
+		Name = "9.2\" screen",
+		Kind = DeviceKind.VM092LCD
+	};
 
 	public OutputStatus Strip { get; } = new OutputStatus
 	{
@@ -362,6 +369,17 @@ public sealed class Engine : IDisposable
 			Layouts.RemoveAll((ScreenLayout x) => x.Name == i.Name);
 			Layouts.Add(i);
 		}
+
+		// Start the external sensor Named Pipe server
+		_externalSensorCts = new CancellationTokenSource();
+
+		_externalSensorTask = ExternalSensorPipe.RunAsync(
+			(id, value) => Sensors.SetExternal(id, value),
+			(id, name, unit, min, max, value) =>
+				Sensors.RegisterExternalSensor(id, name, unit, min, max, value),
+			(id, name, value) =>
+				Sensors.RegisterExternalTextSensor(id, name, value),
+			_externalSensorCts.Token);
 	}
 
 	public List<ScreenLayout> VisibleLayouts()
@@ -490,12 +508,21 @@ public sealed class Engine : IDisposable
 			string main = Settings.MainScreen;
 			List<UsbDeviceInfo> screens = Devices.Where((UsbDeviceInfo d) => d.Kind == DeviceKind.Screen)
 				.OrderBy((UsbDeviceInfo d) => d.Serial.Equals(main, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
-			UsbDeviceInfo screen = screens.FirstOrDefault() ?? Devices.FirstOrDefault((UsbDeviceInfo d) => d.Kind == DeviceKind.CaseLcd);
+			UsbDeviceInfo screen = screens.FirstOrDefault() ?? Devices.FirstOrDefault(d => d.Kind == DeviceKind.VM092LCD) ?? Devices.FirstOrDefault(d => d.Kind == DeviceKind.CaseLcd);
 			CancellationToken token = _run.Token;
 			Screen.Present = screen != null;
 			Screen.Serial = screen?.Serial ?? "";
 			Screen.Kind = screen?.Kind ?? DeviceKind.Screen;
-			Screen.Name = Screen.Kind == DeviceKind.CaseLcd ? "Lancool 207 screen (experimental)" : screens.Count > 1 ? "8.8\" screen 1" : "8.8\" screen";
+			Screen.Name = Screen.Kind switch
+			{
+				DeviceKind.CaseLcd => "Lancool 207 screen (experimental)",
+				DeviceKind.VM092LCD => "9.2\" screen",
+				DeviceKind.Screen => screens.Count > 1
+					? "8.8\" screen 1"
+					: "8.8\" screen",
+				_ => "Unknown screen"
+			};
+
 			Screen.State = ((screen == null) ? "not found" : "starting");
 			if (screen != null)
 			{
@@ -1159,6 +1186,37 @@ public sealed class Engine : IDisposable
 						if (info.Kind == DeviceKind.CaseLcd)
 						{
 							using Bitmap fitted = CaseFrame(bitmap, screenLayout.Portrait, flip);
+							array2 = Imaging.Jpeg(fitted, Settings.ScreenQuality);
+						}
+						// a VM092LCD (#SM092VMX/W) 462 x 1920 panel
+						else if (info.Kind == DeviceKind.VM092LCD)
+						{
+							// Get the 9.2" LCD panel resolution
+							Size panel = LcdLink.PanelSize(DeviceKind.VM092LCD);
+
+							// orientation logic
+							if (screenLayout.Portrait)
+							{
+								if (flip)
+								{
+									bitmap.RotateFlip(RotateFlipType.Rotate180FlipNone);
+								}
+							}
+							else
+							{
+								bitmap.RotateFlip(!flip ? RotateFlipType.Rotate90FlipNone : RotateFlipType.Rotate270FlipNone);
+							}
+
+							// Create a bitmap matching the LCD resolution
+							using Bitmap fitted = new Bitmap(panel.Width, panel.Height);
+
+							// Resize the image to fit the LCD
+							using (Graphics g = Graphics.FromImage(fitted))
+							{
+								g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+								g.DrawImage(bitmap, 0, 0, panel.Width, panel.Height);
+							}
+							// Convert to JPEG
 							array2 = Imaging.Jpeg(fitted, Settings.ScreenQuality);
 						}
 						else
@@ -2033,7 +2091,7 @@ public sealed class Engine : IDisposable
 		List<UsbDeviceInfo> list = new List<UsbDeviceInfo>();
 		if (Screen.State.Contains("not responding"))
 		{
-			list.AddRange(Devices.Where((UsbDeviceInfo d) => (d.Kind == DeviceKind.Screen || d.Kind == DeviceKind.CaseLcd) && d.Serial == Screen.Serial));
+			list.AddRange(Devices.Where((UsbDeviceInfo d) => (d.Kind == DeviceKind.Screen || d.Kind == DeviceKind.VM092LCD || d.Kind == DeviceKind.CaseLcd) && d.Serial == Screen.Serial));
 		}
 		if (Wireless.State.Contains("not responding"))
 		{
@@ -2089,6 +2147,25 @@ public sealed class Engine : IDisposable
 	{
 		SaveNow();
 		Release(exiting: true);
+
+		// Stop the external sensor Named Pipe server
+		_externalSensorCts?.Cancel();
+
+		// Ensure the server has finished before disposing Sensors
+		if (_externalSensorTask != null)
+		{
+			try
+			{
+				_externalSensorTask.GetAwaiter().GetResult();
+			}
+			catch (OperationCanceledException)
+			{
+				// Expected during shutdown
+			}
+		}
+
+		_externalSensorCts?.Dispose();
+
 		_quit.Cancel();
 		Sensors.Dispose();
 	}
