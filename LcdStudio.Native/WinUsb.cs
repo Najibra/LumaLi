@@ -60,7 +60,7 @@ public sealed class WinUsb : IDisposable
 		// experimental: the Lancool 207 Digital case screen (per sgtaziz/lian-li-linux, the 8.8" protocol at 720 × 1472)
 		("vid_1cbe&pid_a065", DeviceKind.CaseLcd),
 		("vid_1cbe&pid_a088", DeviceKind.Screen),
-		// experimental: the O11 Vision-M 9.2 1920 × 462
+		// the O11 Vision-M 9.2 1920 × 462 (tested on real hardware)
 		("vid_1cbe&pid_a092", DeviceKind.VM092LCD),
 		("vid_0416&pid_8050", DeviceKind.ScreenLeds),
 		("vid_1cbe&pid_0006", DeviceKind.FanLcd),
