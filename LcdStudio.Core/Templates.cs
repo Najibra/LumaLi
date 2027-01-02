@@ -114,6 +114,7 @@ public static partial class Templates
 		{
 			CommandCenter(),
 			NowPlayingLayout(),
+			EvCharger(),
 			Telemetry(),
 			Machined(),
 			RetroRack(),
@@ -411,6 +412,22 @@ public static partial class Templates
 			Color2 = "#0a0a0e"
 		};
 		l.Widgets.Add(new Widget { Kind = WidgetKind.Panel, Effect = "nowplaying", X = 0, Y = 0, W = 1920, H = 480, Text = "", Float = true });
+		return l;
+	}
+
+	/// <summary>EV Charger: a VW ID. Buzz that fills with colour as it charges, with the power, status and readings piped in by a charger bridge.</summary>
+	private static ScreenLayout EvCharger()
+	{
+		ScreenLayout l = new ScreenLayout
+		{
+			Name = "EV Charger",
+			Description = "A VW ID. Buzz that fills with colour as the battery charges, with light running down the cable, the state of charge, time left, a power history and tiles for energy, cost, range, current, voltage and connector temperature. Fed by external.ev.* values piped in over the LumaLi.Sensors named pipe",
+			BuiltIn = true,
+			Background = "solid",
+			Color1 = "#05080f",
+			Color2 = "#05080f"
+		};
+		l.Widgets.Add(new Widget { Kind = WidgetKind.Panel, Effect = "evcharger", X = 0, Y = 0, W = 1920, H = 480, Text = "", Float = true });
 		return l;
 	}
 

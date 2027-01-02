@@ -69,6 +69,13 @@ public sealed class Sensors : IDisposable
 
 	private readonly ConcurrentDictionary<string, string> _text = new ConcurrentDictionary<string, string>();
 
+	// static so the static Def() lookup and the widget pickers can see them
+	private static readonly ConcurrentDictionary<string, SensorDef> _externalDefinitions = new ConcurrentDictionary<string, SensorDef>();
+
+	private static readonly ConcurrentDictionary<string, byte> _externalTextIds = new ConcurrentDictionary<string, byte>();
+
+	public event Action? ExternalSensorsChanged;
+
 	private Computer? _pc;
 
 	private GameFps? _fps;
@@ -124,7 +131,12 @@ public sealed class Sensors : IDisposable
 	public static SensorDef Def(string key)
 	{
 		string key2 = key;
-		return Catalog.FirstOrDefault((SensorDef d) => d.Key == key2) ?? new SensorDef(key2, key2, "", 0f, 100f);
+		SensorDef sensorDef = Catalog.FirstOrDefault((SensorDef d) => d.Key == key2);
+		if (sensorDef == null)
+		{
+			_externalDefinitions.TryGetValue(key2, out sensorDef);
+		}
+		return sensorDef ?? new SensorDef(key2, key2, "", 0f, 100f);
 	}
 
 	public void Bump()
@@ -161,6 +173,70 @@ public sealed class Sensors : IDisposable
 		}
 		_text.TryAdd("gpu.name", "Graphics");
 		_text.TryAdd("cpu.name", "Processor");
+	}
+
+	//Named Pipes below here
+	public static SensorDef[] GetExternalDefinitions()
+	{
+		return _externalDefinitions.Values.OrderBy(s => s.Label).ToArray();
+	}
+	public void SetExternal(string id, float value)
+	{
+		if (!IsValidExternalId(id) || !float.IsFinite(value)) return;
+		Set(id, value);
+	}
+
+	public void SetExternalText(string id, string value)
+	{
+		if (!IsValidExternalId(id) || value == null || value.Length > 1024) return;
+		_text[id] = value;
+	}
+
+	private static bool IsValidExternalId(string? id)
+	{
+		return !string.IsNullOrWhiteSpace(id) && id.StartsWith("external.", StringComparison.Ordinal) && id.Length > "external.".Length && id.Length <= 128 && id.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-');
+	}
+
+	public void RegisterExternalSensor(string id, string name, string unit, float min, float max, float value)
+	{
+		if (!IsValidExternalId(id)) return;
+		if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || unit == null || unit.Length > 32) return;
+		if (!float.IsFinite(value) || !float.IsFinite(min) || !float.IsFinite(max) || min >= max) return;
+		Set(id, value);
+		RegisterExternalDefinition(id, name, unit, min, max, isText: false);
+	}
+
+	public void RegisterExternalTextSensor(string id, string name, string value)
+	{
+		if (!IsValidExternalId(id)) return;
+		if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || value == null || value.Length > 1024) return;
+		SetExternalText(id, value);
+		RegisterExternalDefinition(id, name, "", 0f, 1f, isText: true);
+	}
+
+	/// <summary>External sensors that carry a number, for the widgets that draw a value (graph, gauge, ring, bar...).</summary>
+	public static SensorDef[] GetExternalNumericDefinitions()
+	{
+		return GetExternalDefinitions().Where(d => !_externalTextIds.ContainsKey(d.Key)).ToArray();
+	}
+
+	private void RegisterExternalDefinition(string id, string name, string unit, float min, float max, bool isText)
+	{
+		SensorDef definition = new SensorDef(id, name, unit, min, max);
+		bool changed = !_externalDefinitions.TryGetValue(id, out SensorDef? existing) || existing != definition || _externalTextIds.ContainsKey(id) != isText;
+		_externalDefinitions[id] = definition;
+		if (isText)
+		{
+			_externalTextIds[id] = 0;
+		}
+		else
+		{
+			_externalTextIds.TryRemove(id, out _);
+		}
+		if (changed)
+		{
+			ExternalSensorsChanged?.Invoke();
+		}
 	}
 
 	/// <summary>Starts counting game frames. Only the full app does this, so a render or test run never takes over its trace.</summary>

@@ -1,0 +1,51 @@
+{
+  "Name": "EV Charger (Widgets)",
+  "Description": "Widget-based EV charger screen built from standard widgets, so every piece can be edited. Shows state of charge, status, time left, power history, energy, cost, range, current, voltage and connector temperature from the external.ev.* values piped in by Test-LumaLiEvCharger.ps1. Units come from the piped sensors. Keep ID_Buzz.png next to this file and swap it for a picture of your own car.",
+  "Background": "solid",
+  "Color1": "#05080f",
+  "Color2": "#05080f",
+  "Accent": "#00e0c4",
+  "Widgets": [
+    { "Kind": "Text", "X": 44, "Y": 28, "W": 400, "H": 44, "Text": "{external.ev.vehicle}", "Size": 30, "Color": "#ffffff", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 44, "Y": 76, "W": 396, "H": 36, "Text": "{external.ev.status}: {external.ev.mode}", "Size": 24, "Color": "#00e0c4", "Align": "left", "Bold": true },
+    { "Kind": "Ring", "X": 44, "Y": 122, "W": 230, "H": 230, "Sensor": "external.ev.soc", "Text": "CHARGE", "Min": 0, "Max": 100, "Size": 100, "Thickness": 16, "Color": "#00e0c4", "Color2": "#60e078", "Track": "#2200e0c4", "Format": "0", "Glow": true },
+    { "Kind": "Text", "X": 290, "Y": 190, "W": 150, "H": 24, "Text": "TIME LEFT", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 290, "Y": 214, "W": 150, "H": 50, "Sensor": "external.ev.timeleft", "Text": "", "Min": 0, "Max": 600, "Size": 34, "Color": "#ffffff", "Format": "0", "Align": "left" },
+    { "Kind": "Bar", "X": 44, "Y": 384, "W": 396, "H": 22, "Sensor": "external.ev.soc", "Min": 0, "Max": 100, "Color": "#00e0c4", "Color2": "#60e078", "Radius": 11 },
+
+    { "Kind": "Text", "X": 490, "Y": 215, "W": 530, "H": 34, "Text": "PICK YOUR VEHICLE IMAGE", "Size": 24, "Color": "#ffb02e", "Align": "center", "Bold": true },
+    { "Kind": "Text", "X": 490, "Y": 255, "W": 530, "H": 28, "Text": "Select vehicle.png (or your own) on this image widget", "Size": 18, "Color": "#ffb02e", "Align": "center", "Bold": false },
+    { "Kind": "Text", "X": 490, "Y": 287, "W": 530, "H": 28, "Text": "(delete these texts when done)", "Size": 16, "Color": "#8fa3d9", "Align": "center", "Bold": false },
+    { "Kind": "Image", "X": 470, "Y": 100, "W": 570, "H": 349, "Image": "vehicle.png" },
+
+    { "Kind": "Panel", "X": 1100, "Y": 30, "W": 780, "H": 196, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1124, "Y": 44, "W": 200, "H": 24, "Text": "POWER", "Size": 15, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1124, "Y": 70, "W": 300, "H": 110, "Sensor": "external.ev.power", "Text": "", "Min": 0, "Max": 22, "Size": 80, "Color": "#00e0c4", "Format": "0.0", "Align": "left", "Glow": true },
+    { "Kind": "Graph", "X": 1440, "Y": 52, "W": 420, "H": 150, "Sensor": "external.ev.power", "Min": 0, "Max": 22, "Color": "#00e0c4", "Color2": "#00e0c4", "Thickness": 6 },
+
+    { "Kind": "Panel", "X": 1100, "Y": 246, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1116, "Y": 256, "W": 220, "H": 22, "Text": "ENERGY ADDED", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1116, "Y": 280, "W": 220, "H": 60, "Sensor": "external.ev.energy", "Text": "", "Min": 0, "Max": 100, "Size": 40, "Color": "#ffffff", "Format": "0.0", "Align": "left" },
+
+    { "Kind": "Panel", "X": 1365, "Y": 246, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1381, "Y": 256, "W": 220, "H": 22, "Text": "COST", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1381, "Y": 280, "W": 220, "H": 60, "Sensor": "external.ev.cost", "Text": "", "Min": 0, "Max": 200, "Size": 40, "Color": "#ffffff", "Format": "0.00", "Align": "left" },
+
+    { "Kind": "Panel", "X": 1630, "Y": 246, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1646, "Y": 256, "W": 220, "H": 22, "Text": "RANGE ADDED", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1646, "Y": 280, "W": 220, "H": 60, "Sensor": "external.ev.range", "Text": "", "Min": 0, "Max": 600, "Size": 40, "Color": "#ffffff", "Format": "0", "Align": "left" },
+
+    { "Kind": "Panel", "X": 1100, "Y": 360, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1116, "Y": 370, "W": 220, "H": 22, "Text": "CURRENT", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1116, "Y": 394, "W": 220, "H": 60, "Sensor": "external.ev.current", "Text": "", "Min": 0, "Max": 32, "Size": 40, "Color": "#ffffff", "Format": "0.0", "Align": "left" },
+
+    { "Kind": "Panel", "X": 1365, "Y": 360, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1381, "Y": 370, "W": 220, "H": 22, "Text": "VOLTAGE", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1381, "Y": 394, "W": 220, "H": 60, "Sensor": "external.ev.voltage", "Text": "", "Min": 200, "Max": 260, "Size": 40, "Color": "#ffffff", "Format": "0", "Align": "left" },
+
+    { "Kind": "Panel", "X": 1630, "Y": 360, "W": 250, "H": 100, "Text": "", "Color": "#40142030", "Color2": "#26101828", "Track": "#3300e0c4", "Thickness": 1.5, "Radius": 22 },
+    { "Kind": "Text", "X": 1646, "Y": 370, "W": 220, "H": 22, "Text": "CONNECTOR", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Value", "X": 1646, "Y": 394, "W": 220, "H": 60, "Sensor": "external.ev.temp", "Text": "", "Min": 0, "Max": 80, "Size": 40, "Color": "#ffffff", "Format": "0", "Align": "left", "WarnAt": 55, "WarnColor": "#ffb02e" },
+    { "Kind": "Value", "X": 1646, "Y": 394, "W": 220, "H": 60, "Sensor": "external.ev.temp", "Text": "", "Min": 0, "Max": 80, "Size": 40, "Color": "#00ffffff", "Format": "0", "Align": "left", "WarnAt": 70, "WarnColor": "#ff4848" }
+  ]
+}

@@ -120,7 +120,7 @@ internal sealed class FanCard : Card
 				RefreshValues();
 			}
 		};
-		_sensor = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key).Append("time"), _fan.Sensor)
+		_sensor = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key).Concat(Sensors.GetExternalNumericDefinitions().Select((SensorDef d) => d.Key)).Append("time"), _fan.Sensor)
 		{
 			Width = Theme.S(210f)
 		};

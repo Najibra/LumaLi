@@ -25,6 +25,8 @@
     <!-- NASA Blue Marble (Oct 2004) and Black Marble (2016) Earth maps, public domain, scaled to 1920 x 960 -->
     <EmbeddedResource Include="LcdStudio.Core\Assets\earth-day.jpg" LogicalName="earth-day.jpg" />
     <EmbeddedResource Include="LcdStudio.Core\Assets\earth-night.jpg" LogicalName="earth-night.jpg" />
+    <!-- the VW ID. Buzz picture (transparent background) used by the EV Charger layout -->
+    <EmbeddedResource Include="LcdStudio.Core\Assets\ID_Buzz.png" LogicalName="ID_Buzz.png" />
     <!-- Montserrat (SIL Open Font License 1.1, see Assets\Montserrat-OFL.txt), used by the Interstellar layout -->
     <EmbeddedResource Include="LcdStudio.Core\Assets\Montserrat-ExtraLight.ttf" LogicalName="Montserrat-ExtraLight.ttf" />
     <EmbeddedResource Include="LcdStudio.Core\Assets\Montserrat-Light.ttf" LogicalName="Montserrat-Light.ttf" />

@@ -317,7 +317,7 @@ public sealed class LightingPage : Page
 			});
 			Main.Toast(_react.Checked ? "The fan lights now warm up with the reading" : "The fan lights are back to their own colours");
 		};
-		_reactSensor = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key), lighting.ReactSensor)
+		_reactSensor = new Select(Sensors.Catalog.Select((SensorDef d) => d.Key).Concat(Sensors.GetExternalNumericDefinitions().Select((SensorDef d) => d.Key)), lighting.ReactSensor)
 		{
 			Width = Theme.S(220f),
 			Display = (string k) => Sensors.Def(k).Label + " (" + Sensors.Def(k).Unit + ")"

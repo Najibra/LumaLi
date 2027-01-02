@@ -3,6 +3,8 @@ namespace LcdStudio.Native;
 public enum DeviceKind
 {
 	Screen,
+	/// O11 Vision-M 9.2” LCD Kit Model# SM092VMX (1CBE:A092), 462 × 1920, using Lian-Li screen protocol.
+	VM092LCD,
 	ScreenLeds,
 	FanLcd,
 	WirelessTx,

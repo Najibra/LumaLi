@@ -1,0 +1,48 @@
+{
+  "Name": "Sensor Pipe Demo",
+  "Description": "Start here. One example of every widget type (Text, Value, Gauge, Ring, Bar, Graph, Panel, Divider, CoreBars, Image), fed by random external.demo.* values that Test-LumaLiDemo.ps1 pipes into LumaLi. Open the script to see how little it takes to send your own data.",
+  "Background": "solid",
+  "Color1": "#060a14",
+  "Color2": "#060a14",
+  "Accent": "#00d0e8",
+  "Widgets": [
+    { "Kind": "Text", "X": 40, "Y": 14, "W": 900, "H": 40, "Text": "LUMALI SENSOR PIPE DEMO", "Size": 28, "Color": "#ffffff", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 40, "Y": 54, "W": 1100, "H": 26, "Text": "Random values from Test-LumaLiDemo.ps1  >  named pipe LumaLi.Sensors  >  these widgets", "Size": 16, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+    { "Kind": "Text", "X": 1280, "Y": 24, "W": 600, "H": 30, "Text": "Script: {external.demo.status}   {external.demo.clock}", "Size": 20, "Color": "#00d0e8", "Align": "right", "Bold": true },
+    { "Kind": "Divider", "X": 40, "Y": 90, "W": 1840, "H": 2, "Color": "#3300d0e8", "Thickness": 2 },
+
+    { "Kind": "Panel", "X": 40, "Y": 104, "W": 420, "H": 352, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#3300d0e8", "Thickness": 1.5, "Radius": 24 },
+    { "Kind": "Panel", "X": 480, "Y": 104, "W": 440, "H": 352, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#3300d0e8", "Thickness": 1.5, "Radius": 24 },
+    { "Kind": "Panel", "X": 940, "Y": 104, "W": 520, "H": 352, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#3300d0e8", "Thickness": 1.5, "Radius": 24 },
+    { "Kind": "Panel", "X": 1480, "Y": 104, "W": 400, "H": 352, "Text": "", "Color": "#40101a33", "Color2": "#26080f20", "Track": "#3300d0e8", "Thickness": 1.5, "Radius": 24 },
+
+    { "Kind": "Text", "X": 64, "Y": 116, "W": 380, "H": 22, "Text": "VALUE  -  a number with its unit", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Value", "X": 64, "Y": 138, "W": 380, "H": 96, "Sensor": "external.demo.temp", "Text": "", "Min": 0, "Max": 100, "Size": 80, "Color": "#ffffff", "Format": "0.0", "Align": "left", "Glow": true, "WarnAt": 75, "WarnColor": "#ff5a4a" },
+    { "Kind": "Value", "X": 64, "Y": 236, "W": 380, "H": 64, "Sensor": "external.demo.power", "Text": "", "Min": 0, "Max": 300, "Size": 52, "Color": "#ffffff", "Format": "0", "Align": "left" },
+    { "Kind": "Divider", "X": 64, "Y": 316, "W": 372, "H": 2, "Color": "#4400d0e8", "Thickness": 2 },
+    { "Kind": "Text", "X": 64, "Y": 330, "W": 380, "H": 22, "Text": "TEXT  -  words plus live values", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 64, "Y": 358, "W": 380, "H": 36, "Text": "Mode: {external.demo.mode}", "Size": 26, "Color": "#ffffff", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 64, "Y": 402, "W": 380, "H": 40, "Text": "DIVIDER  =  the line above", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 504, "Y": 116, "W": 200, "H": 22, "Text": "GAUGE", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Gauge", "X": 512, "Y": 146, "W": 180, "H": 180, "Sensor": "external.demo.rpm", "Text": "RPM", "Min": 0, "Max": 3000, "Size": 30, "Thickness": 14, "Color": "#00d0e8", "Color2": "#ff9f1c", "Track": "#2200d0e8", "Format": "0" },
+    { "Kind": "Text", "X": 716, "Y": 116, "W": 200, "H": 22, "Text": "RING", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Ring", "X": 716, "Y": 146, "W": 180, "H": 180, "Sensor": "external.demo.load", "Text": "LOAD", "Min": 0, "Max": 100, "Size": 40, "Thickness": 14, "Color": "#00d0e8", "Color2": "#60e078", "Track": "#2200d0e8", "Format": "0", "Glow": true },
+    { "Kind": "Text", "X": 504, "Y": 356, "W": 400, "H": 22, "Text": "BAR  -  a level from min to max", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Bar", "X": 504, "Y": 386, "W": 392, "H": 22, "Sensor": "external.demo.level", "Min": 0, "Max": 100, "Color": "#00d0e8", "Color2": "#60e078", "Track": "#22ffffff", "Radius": 11 },
+    { "Kind": "Text", "X": 504, "Y": 414, "W": 400, "H": 24, "Text": "Every one of these is a different look at a number", "Size": 13, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 964, "Y": 116, "W": 480, "H": 22, "Text": "GRAPH  -  the recent history of one sensor", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Graph", "X": 964, "Y": 144, "W": 472, "H": 150, "Sensor": "external.demo.wave", "Min": 0, "Max": 100, "Color": "#00d0e8", "Color2": "#00d0e8", "Thickness": 5 },
+    { "Kind": "Text", "X": 964, "Y": 312, "W": 480, "H": 22, "Text": "COREBARS  -  one bar per CPU core", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "CoreBars", "X": 964, "Y": 340, "W": 472, "H": 70, "Color": "#00d0e8", "Color2": "#ff9f1c", "Track": "#22ffffff" },
+    { "Kind": "Text", "X": 964, "Y": 418, "W": 480, "H": 24, "Text": "Built in: reads your PC's own cores, not the pipe", "Size": 13, "Color": "#8fa3d9", "Align": "left", "Bold": false },
+
+    { "Kind": "Text", "X": 1504, "Y": 116, "W": 360, "H": 22, "Text": "IMAGE  -  a picture, GIF or Lottie", "Size": 14, "Color": "#00d0e8", "Align": "left", "Bold": true },
+    { "Kind": "Text", "X": 1504, "Y": 200, "W": 352, "H": 28, "Text": "PICK YOUR IMAGE", "Size": 20, "Color": "#ffb02e", "Align": "center", "Bold": true },
+    { "Kind": "Text", "X": 1504, "Y": 232, "W": 352, "H": 24, "Text": "Select logo.gif on this widget", "Size": 15, "Color": "#ffb02e", "Align": "center", "Bold": false },
+    { "Kind": "Text", "X": 1504, "Y": 258, "W": 352, "H": 24, "Text": "(delete these texts when done)", "Size": 13, "Color": "#8fa3d9", "Align": "center", "Bold": false },
+    { "Kind": "Image", "X": 1504, "Y": 146, "W": 352, "H": 246, "Image": "logo.gif" },
+    { "Kind": "Text", "X": 1504, "Y": 404, "W": 360, "H": 40, "Text": "Swap in your own logo", "Size": 14, "Color": "#8fa3d9", "Align": "left", "Bold": false }
+  ]
+}
